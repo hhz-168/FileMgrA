@@ -4,6 +4,15 @@
     <meta charset="utf-8" />
     <link rel="icon" href="%sveltekit.assets%/favicon.png" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <script>
+      try {
+        var savedTheme = localStorage.getItem("filemgra-theme");
+        if (!savedTheme || savedTheme === "system") {
+          savedTheme = window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+        }
+        document.documentElement.dataset.theme = savedTheme;
+      } catch (e) {}
+    </script>
     <title>Tauri + SvelteKit + Typescript App</title>
     %sveltekit.head%
   </head>

@@ -163,6 +163,7 @@ export type NetworkLocationInput = {
 };
 
 export type ViewMode = "list" | "grid";
+export type ThemeId = "system" | "light" | "dark" | "midnight" | "forest" | "nord" | "sepia";
 
 export type ColumnKey = "name" | "size" | "modified" | "type";
 

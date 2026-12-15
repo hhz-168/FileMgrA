@@ -38,19 +38,6 @@
 
   <div class="divider"></div>
 
-  <button
-    type="button"
-    class="icon-btn"
-    class:active={app.sidebarOpen}
-    title="{$t("toolbar.sidebar")}"
-    aria-label={$t("toolbar.sidebar")}
-    onclick={() => app.toggleSidebar()}
-  >
-    <Icon name="sidebar" size={17} />
-  </button>
-
-  <div class="divider"></div>
-
   <div class="layout-group" role="group" aria-label={$t("toolbar.layoutLabel")}>
     {#each layouts as item (item.id)}
       <button

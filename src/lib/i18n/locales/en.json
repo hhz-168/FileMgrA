@@ -85,7 +85,10 @@
     "deleteNetwork": "Remove",
     "driveFree": "{free} free of {total}",
     "collapse": "Collapse sidebar",
-    "expand": "Expand sidebar"
+    "expand": "Expand sidebar",
+    "navigation": "Navigation",
+    "resizeSidebar": "Resize sidebar",
+    "collapseSection": "Collapse / expand"
   },
   "list": {
     "name": "Name",
@@ -202,7 +205,16 @@
     "previewLoading": "Loading preview…",
     "shortcutsTitle": "Keyboard Shortcuts",
     "settingsTitle": "Settings",
+    "settingsTheme": "Theme",
     "settingsLanguage": "Interface language",
+    "settingsThemeHint": "Pick a color theme; applied instantly and remembered",
+    "themeSystem": "Match system",
+    "themeLight": "Light",
+    "themeDark": "Dark",
+    "themeMidnight": "Midnight",
+    "themeForest": "Forest",
+    "themeNord": "Nord",
+    "themeSepia": "Sepia",
     "settingsLanguageHint": "Interface available in Traditional Chinese and English; more languages coming later",
     "settingsAbout": "About",
     "settingsVersion": "Version",

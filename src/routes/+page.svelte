@@ -8,6 +8,7 @@
   import PaneGrid from "$lib/components/PaneGrid.svelte";
   import ProgressPanel from "$lib/components/ProgressPanel.svelte";
   import Sidebar from "$lib/components/Sidebar.svelte";
+  import SidebarRail from "$lib/components/SidebarRail.svelte";
   import StatusBar from "$lib/components/StatusBar.svelte";
   import ToastStack from "$lib/components/ToastStack.svelte";
   import TopBar from "$lib/components/TopBar.svelte";
@@ -201,6 +202,8 @@
     <div class="app-body">
       {#if app.sidebarOpen}
         <Sidebar />
+      {:else}
+        <SidebarRail />
       {/if}
       <PaneGrid />
     </div>

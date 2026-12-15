@@ -76,11 +76,23 @@
     class="sidebar-resizer"
     role="separator"
     aria-orientation="vertical"
-    aria-label="調整側邊欄寬度"
-    title="拖拉調整側邊欄寬度"
+    aria-label={$t("sidebar.resizeSidebar")}
+    title={$t("sidebar.resizeSidebar")}
     onpointerdown={startResize}
     ondblclick={() => app.resetSidebarWidth()}
   ></div>
+  <div class="sidebar-head">
+    <span class="sidebar-title">{$t("sidebar.navigation")}</span>
+    <button
+      type="button"
+      class="icon-btn sidebar-collapse-btn"
+      title={$t("sidebar.collapse")}
+      aria-label={$t("sidebar.collapse")}
+      onclick={() => app.toggleSidebar()}
+    >
+      <Icon name="sidebar" size={16} />
+    </button>
+  </div>
   <div class="sidebar-scroll">
     <section>
       <button
@@ -299,6 +311,32 @@
     user-select: none;
   }
 
+  .sidebar-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    height: 38px;
+    padding: 0 6px 0 14px;
+    border-bottom: 1px solid var(--border);
+    flex: none;
+  }
+
+  .sidebar-title {
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: 0.02em;
+    color: var(--text-muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .sidebar-collapse-btn {
+    width: 28px;
+    height: 28px;
+  }
+
   .sidebar-scroll {
     flex: 1;
     overflow-y: auto;
@@ -364,10 +402,6 @@
 
   .section-head .section-toggle {
     margin-bottom: 0;
-  }
-
-  .section-head + .network-row {
-    margin-top: 4px;
   }
 
   .nav-item {

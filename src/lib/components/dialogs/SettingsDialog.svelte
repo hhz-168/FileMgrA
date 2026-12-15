@@ -2,7 +2,82 @@
   import { t } from "svelte-i18n";
   import { SUPPORTED_LOCALES } from "$lib/i18n";
   import { app } from "$lib/state/app.svelte";
+  import type { ThemeId } from "$lib/types";
   import Modal from "../Modal.svelte";
+
+  const themes: {
+    id: ThemeId;
+    labelKey: string;
+    bg: string;
+    panel: string;
+    border: string;
+    text: string;
+    accent: string;
+  }[] = [
+    {
+      id: "system",
+      labelKey: "dialog.themeSystem",
+      bg: "linear-gradient(135deg, #f6f7f9 0 50%, #15181e 50% 100%)",
+      panel: "#ffffff",
+      border: "#cfd6e2",
+      text: "#1a2231",
+      accent: "#2f6fec",
+    },
+    {
+      id: "light",
+      labelKey: "dialog.themeLight",
+      bg: "#f6f7f9",
+      panel: "#ffffff",
+      border: "#dfe4eb",
+      text: "#1a2231",
+      accent: "#2f6fec",
+    },
+    {
+      id: "dark",
+      labelKey: "dialog.themeDark",
+      bg: "#15181e",
+      panel: "#1b1f27",
+      border: "#2b323e",
+      text: "#e7ebf2",
+      accent: "#6f9dff",
+    },
+    {
+      id: "midnight",
+      labelKey: "dialog.themeMidnight",
+      bg: "#0b1020",
+      panel: "#111830",
+      border: "#1f2b48",
+      text: "#e6edff",
+      accent: "#6ea8ff",
+    },
+    {
+      id: "forest",
+      labelKey: "dialog.themeForest",
+      bg: "#0f1713",
+      panel: "#14201a",
+      border: "#24372c",
+      text: "#e3f0e8",
+      accent: "#5fcb8a",
+    },
+    {
+      id: "nord",
+      labelKey: "dialog.themeNord",
+      bg: "#eef1f5",
+      panel: "#fafbfd",
+      border: "#d2dae5",
+      text: "#23303f",
+      accent: "#3d7ea6",
+    },
+    {
+      id: "sepia",
+      labelKey: "dialog.themeSepia",
+      bg: "#f7f2e7",
+      panel: "#fffdf7",
+      border: "#e0d5bf",
+      text: "#3b3323",
+      accent: "#b0661f",
+    },
+  ];
 
   let changing = $state(false);
 
@@ -15,6 +90,33 @@
 </script>
 
 <Modal title={$t("dialog.settingsTitle")} onClose={() => app.closeDialog()} width="500px">
+  <section class="section">
+    <h3>{$t("dialog.settingsTheme")}</h3>
+    <div class="theme-grid" role="radiogroup" aria-label={$t("dialog.settingsTheme")}>
+      {#each themes as theme (theme.id)}
+        <button
+          type="button"
+          class="theme-card"
+          class:active={app.theme === theme.id}
+          role="radio"
+          aria-checked={app.theme === theme.id}
+          title={$t(theme.labelKey)}
+          onclick={() => app.setTheme(theme.id)}
+        >
+          <span class="theme-preview" style="background: {theme.bg}">
+            <span class="theme-preview-panel" style="background: {theme.panel}; border-color: {theme.border}">
+              <span class="theme-preview-line" style="background: {theme.text}"></span>
+              <span class="theme-preview-line short" style="background: {theme.text}"></span>
+              <span class="theme-preview-accent" style="background: {theme.accent}"></span>
+            </span>
+          </span>
+          <span class="theme-name">{$t(theme.labelKey)}</span>
+        </button>
+      {/each}
+    </div>
+    <p class="hint">{$t("dialog.settingsThemeHint")}</p>
+  </section>
+
   <section class="section">
     <h3>{$t("dialog.settingsLanguage")}</h3>
     <div class="form-field">
@@ -46,7 +148,7 @@
       <dt>{$t("app.name")}</dt>
       <dd>{$t("app.tagline")}</dd>
       <dt>{$t("dialog.settingsVersion")}</dt>
-      <dd>0.1.0</dd>
+      <dd>0.2.0</dd>
     </dl>
     <p class="hint">{$t("dialog.settingsSaveLocation")}</p>
   </section>
@@ -61,6 +163,93 @@
 <style>
   .section {
     margin-bottom: 16px;
+  }
+
+  .theme-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 8px;
+    margin-bottom: 8px;
+  }
+
+  .theme-card {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 5px;
+    padding: 5px;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    background: var(--bg-panel);
+    text-align: left;
+    transition:
+      border-color var(--transition-fast),
+      box-shadow var(--transition-fast),
+      transform var(--transition-fast);
+  }
+
+  .theme-card:hover {
+    border-color: var(--border-strong);
+    transform: translateY(-1px);
+  }
+
+  .theme-card.active {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 2px var(--accent-soft);
+  }
+
+  .theme-preview {
+    display: flex;
+    align-items: flex-end;
+    justify-content: flex-end;
+    height: 46px;
+    padding: 5px;
+    border-radius: 7px;
+    border: 1px solid var(--border);
+    overflow: hidden;
+  }
+
+  .theme-preview-panel {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    width: 78%;
+    height: 100%;
+    padding: 5px 5px 0;
+    border: 1px solid;
+    border-radius: 4px 4px 0 0;
+  }
+
+  .theme-preview-line {
+    height: 3px;
+    width: 100%;
+    border-radius: 999px;
+    opacity: 0.75;
+  }
+
+  .theme-preview-line.short {
+    width: 60%;
+  }
+
+  .theme-preview-accent {
+    margin-top: auto;
+    height: 4px;
+    width: 45%;
+    border-radius: 999px;
+  }
+
+  .theme-name {
+    font-size: 11.5px;
+    color: var(--text-muted);
+    padding: 0 1px 1px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .theme-card.active .theme-name {
+    color: var(--text);
+    font-weight: 600;
   }
 
   .check-row {

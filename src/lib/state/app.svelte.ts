@@ -36,6 +36,7 @@ import type {
   SortDir,
   SortKey,
   SystemDirs,
+  ThemeId,
   Toast,
   UndoAction,
   ViewMode,
@@ -155,6 +156,7 @@ class AppState {
   sidebarWidth = $state(228);
   sidebarCollapsed = $state<Record<string, boolean>>({});
   viewMode = $state<ViewMode>("list");
+  theme = $state<ThemeId>("system");
   visibleColumns = $state<ColumnKey[]>(["name", "size", "modified"]);
   columnWidths = $state<ColumnWidths>({ ...DEFAULT_COLUMN_WIDTHS });
   autoPreview = $state(true);
@@ -218,6 +220,11 @@ class AppState {
       }
     }
     if (typeof saved.showHidden === "boolean") this.showHidden = saved.showHidden;
+    if (typeof saved.theme === "string" && THEME_IDS.includes(saved.theme as ThemeId)) {
+      this.theme = saved.theme as ThemeId;
+    }
+    this.applyTheme();
+    this.watchSystemTheme();
     if (typeof saved.sidebarOpen === "boolean") this.sidebarOpen = saved.sidebarOpen;
     if (typeof saved.sidebarWidth === "number") {
       this.sidebarWidth = Math.max(160, Math.min(520, Math.round(saved.sidebarWidth)));
@@ -1350,6 +1357,43 @@ class AppState {
     this.saveSoon();
   }
 
+  private systemThemeQuery: MediaQueryList | null = null;
+  private systemThemeHandler: (() => void) | null = null;
+
+  applyTheme() {
+    if (typeof document === "undefined") return;
+    const resolved =
+      this.theme === "system"
+        ? window.matchMedia("(prefers-color-scheme: dark)").matches
+          ? "dark"
+          : "light"
+        : this.theme;
+    const root = document.documentElement;
+    root.dataset.theme = resolved;
+    root.style.colorScheme =
+      resolved === "light" || resolved === "nord" || resolved === "sepia" ? "light" : "dark";
+    try {
+      localStorage.setItem("filemgra-theme", this.theme);
+    } catch {
+      // ignore storage errors
+    }
+  }
+
+  private watchSystemTheme() {
+    if (typeof window === "undefined" || this.systemThemeQuery) return;
+    this.systemThemeQuery = window.matchMedia("(prefers-color-scheme: dark)");
+    this.systemThemeHandler = () => {
+      if (this.theme === "system") this.applyTheme();
+    };
+    this.systemThemeQuery.addEventListener("change", this.systemThemeHandler);
+  }
+
+  setTheme(theme: ThemeId) {
+    this.theme = theme;
+    this.applyTheme();
+    this.saveSoon();
+  }
+
   toggleShowHidden() {
     this.showHidden = !this.showHidden;
     this.saveSoon();
@@ -1892,6 +1936,7 @@ class AppState {
       sidebarWidth: this.sidebarWidth,
       sidebarCollapsed: this.sidebarCollapsed,
       viewMode: this.viewMode,
+      theme: this.theme,
       visibleColumns: this.visibleColumns,
       columnWidths: this.columnWidths,
       autoPreview: this.autoPreview,
@@ -1978,8 +2023,23 @@ class AppState {
   dispose() {
     for (const unlisten of this.unlisteners) unlisten();
     this.unlisteners = [];
+    if (this.systemThemeQuery && this.systemThemeHandler) {
+      this.systemThemeQuery.removeEventListener("change", this.systemThemeHandler);
+      this.systemThemeQuery = null;
+      this.systemThemeHandler = null;
+    }
   }
 }
+
+export const THEME_IDS: ThemeId[] = [
+  "system",
+  "light",
+  "dark",
+  "midnight",
+  "forest",
+  "nord",
+  "sepia",
+];
 
 export const app = new AppState();
 
