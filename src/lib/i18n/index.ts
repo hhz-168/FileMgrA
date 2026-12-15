@@ -3,7 +3,10 @@ import { get } from "svelte/store";
 import zhTW from "./locales/zh-TW.json";
 import type { AppError } from "$lib/types";
 
-export const SUPPORTED_LOCALES = [{ id: "zh-TW", label: "繁體中文" }] as const;
+export const SUPPORTED_LOCALES = [
+  { id: "zh-TW", label: "繁體中文" },
+  { id: "en", label: "English" },
+] as const;
 export const DEFAULT_LOCALE = "zh-TW";
 
 addMessages("zh-TW", zhTW);

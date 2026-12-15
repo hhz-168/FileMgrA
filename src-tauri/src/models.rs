@@ -103,6 +103,7 @@ pub struct Failure {
 #[serde(rename_all = "camelCase")]
 pub struct OpResult {
     pub succeeded: Vec<String>,
+    pub destinations: Vec<String>,
     pub skipped: Vec<String>,
     pub failed: Vec<Failure>,
     pub cancelled: bool,
@@ -211,4 +212,27 @@ pub struct NetworkLocationInput {
 #[serde(rename_all = "camelCase")]
 pub struct DirChanged {
     pub path: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiffLine {
+    /// equal / add / del
+    pub kind: String,
+    pub text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub a_line: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub b_line: Option<usize>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompareResult {
+    pub same: bool,
+    pub binary: bool,
+    pub size_a: u64,
+    pub size_b: u64,
+    pub truncated: bool,
+    pub lines: Vec<DiffLine>,
 }

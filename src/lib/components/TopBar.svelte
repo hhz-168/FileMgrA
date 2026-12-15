@@ -91,8 +91,45 @@
     <span>{$t("toolbar.showHidden")}</span>
   </button>
 
+  <div class="divider"></div>
+
+  <div class="layout-group" role="group" aria-label={$t("toolbar.viewLabel")}>
+    <button
+      type="button"
+      class="layout-btn"
+      class:active={app.viewMode === "list"}
+      title={$t("toolbar.viewList")}
+      aria-label={$t("toolbar.viewList")}
+      aria-pressed={app.viewMode === "list"}
+      onclick={() => app.setViewMode("list")}
+    >
+      <Icon name="list" size={16} />
+    </button>
+    <button
+      type="button"
+      class="layout-btn"
+      class:active={app.viewMode === "grid"}
+      title={$t("toolbar.viewGrid")}
+      aria-label={$t("toolbar.viewGrid")}
+      aria-pressed={app.viewMode === "grid"}
+      onclick={() => app.setViewMode("grid")}
+    >
+      <Icon name="grid" size={15} />
+    </button>
+  </div>
+
   <div class="spacer"></div>
 
+  <button
+    type="button"
+    class="icon-btn"
+    title={$t("toolbar.undo")}
+    aria-label={$t("toolbar.undo")}
+    disabled={app.undoStack.length === 0}
+    onclick={() => void app.undo()}
+  >
+    <Icon name="undo" size={17} />
+  </button>
   <button
     type="button"
     class="icon-btn"

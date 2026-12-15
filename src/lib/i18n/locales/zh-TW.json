@@ -56,7 +56,13 @@
     "searchCount": "找到 {total} 筆",
     "searching": "搜尋中…",
     "stopSearch": "停止搜尋",
-    "clearSearch": "清除搜尋"
+    "clearSearch": "清除搜尋",
+    "viewLabel": "檢視模式",
+    "viewList": "清單檢視",
+    "viewGrid": "圖示檢視",
+    "undo": "復原",
+    "resizeColumns": "調整欄寬",
+    "resizeRows": "調整列高"
   },
   "sidebar": {
     "places": "位置",
@@ -115,7 +121,10 @@
     "selectAll": "全選",
     "manageLaunchers": "管理啟動器…",
     "noLaunchers": "沒有可用的啟動器",
-    "openInPane": "在目前窗格開啟"
+    "openInPane": "在目前窗格開啟",
+    "compareFiles": "比較檔案",
+    "defaultSuffix": "（預設）",
+    "clearDefaultOpenWith": "清除預設開啟程式（{name}）"
   },
   "dialog": {
     "newFolderTitle": "新增資料夾",
@@ -191,7 +200,7 @@
     "shortcutsTitle": "鍵盤快捷鍵",
     "settingsTitle": "設定",
     "settingsLanguage": "介面語言",
-    "settingsLanguageHint": "目前提供繁體中文；其他語言將於功能完善後補上",
+    "settingsLanguageHint": "介面支援繁體中文與英文；其他語言將於後續補上",
     "settingsAbout": "關於",
     "settingsVersion": "版本",
     "settingsSaveLocation": "設定儲存於應用程式設定目錄",
@@ -200,7 +209,16 @@
     "propContents": "內容",
     "propFolders": "資料夾",
     "propFiles": "檔案",
-    "propCalculating": "計算中…"
+    "propCalculating": "計算中…",
+    "compareTitle": "比較檔案",
+    "compareLoading": "比較中…",
+    "compareSame": "兩個檔案的內容相同",
+    "compareDifferent": "檔案內容不同",
+    "compareBinary": "二進位檔案不同（無法顯示逐行差異）",
+    "compareTruncated": "檔案過大或行數過多，僅比較是否相同，不顯示逐行差異",
+    "compareSummary": "新增 {added} 行、刪除 {removed} 行",
+    "compareA": "檔案 A",
+    "compareB": "檔案 B"
   },
   "shortcuts": {
     "nav": "導航",
@@ -229,7 +247,8 @@
     "other": "其他",
     "preview": "快速預覽選取項目",
     "filter": "篩選目前目錄",
-    "properties": "顯示屬性"
+    "properties": "顯示屬性",
+    "undo": "復原"
   },
   "status": {
     "folders": "{count} 個資料夾",
@@ -269,7 +288,13 @@
     "deleted": "已刪除",
     "launcherSaved": "已儲存啟動器",
     "launcherDeleted": "已刪除啟動器",
-    "settingsSaved": "已儲存設定"
+    "settingsSaved": "已儲存設定",
+    "undoDone": "已復原上一步操作",
+    "nothingToUndo": "沒有可復原的操作",
+    "defaultSet": "已將「{name}」設為 {ext} 檔案的預設開啟程式",
+    "defaultCleared": "已清除預設開啟程式",
+    "undoFailed": "復原失敗",
+    "undoFolderNotEmpty": "資料夾內已有內容，無法復原"
   },
   "errors": {
     "NOT_FOUND": "找不到檔案或目錄",
@@ -294,5 +319,10 @@
     "WATCH_FAILED": "目錄監控失敗",
     "CONFIG_ERROR": "設定檔錯誤",
     "UNKNOWN": "發生未預期的錯誤"
+  },
+  "drag": {
+    "move": "移動",
+    "copy": "複製",
+    "items": "{count} 個項目"
   }
 }

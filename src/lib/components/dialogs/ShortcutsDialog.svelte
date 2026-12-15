@@ -36,6 +36,7 @@
         { keys: ["Delete"], labelKey: "shortcuts.delete" },
         { keys: ["Shift", "Delete"], labelKey: "shortcuts.deletePermanent" },
         { keys: [`${mod}Shift`, "N"], labelKey: "shortcuts.newFolder" },
+        { keys: [`${mod}Z`], labelKey: "shortcuts.undo" },
         { keys: [`${mod}I`], labelKey: "shortcuts.properties" },
       ],
     },

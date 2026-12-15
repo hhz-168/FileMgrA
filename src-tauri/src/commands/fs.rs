@@ -508,6 +508,7 @@ fn run_operation_blocking(
         match op_result {
             Ok(()) => {
                 result.succeeded.push(source.clone());
+                result.destinations.push(dst.to_string_lossy().into_owned());
             }
             Err(err) if err.code == "CANCELLED" => {
                 result.cancelled = true;

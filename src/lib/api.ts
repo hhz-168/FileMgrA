@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
   AppError,
+  CompareResult,
   ConflictInfo,
   DirListing,
   DirStats,
@@ -59,6 +60,9 @@ export const api = {
     invoke<string>("mount_network_location", { location }),
   unmountNetworkLocation: (location: NetworkLocation, mountPath: string) =>
     invoke<void>("unmount_network_location", { location, mountPath }),
+
+  compareFiles: (pathA: string, pathB: string) =>
+    invoke<CompareResult>("compare_files", { pathA, pathB }),
 
   readPreview: (path: string, maxSide?: number) =>
     invoke<PreviewData>("read_preview", { path, maxSide }),

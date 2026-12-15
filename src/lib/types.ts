@@ -78,6 +78,7 @@ export type Failure = {
 
 export type OpResult = {
   succeeded: string[];
+  destinations: string[];
   skipped: string[];
   failed: Failure[];
   cancelled: boolean;
@@ -160,6 +161,40 @@ export type NetworkLocationInput = {
   address: string;
   username?: string | null;
 };
+
+export type ViewMode = "list" | "grid";
+
+export type LayoutSizing = {
+  cols: number[];
+  rows: number[];
+};
+
+export type RenameState = {
+  tabId: string;
+  path: string;
+};
+
+export type DiffLine = {
+  kind: "equal" | "add" | "del";
+  text: string;
+  aLine?: number;
+  bLine?: number;
+};
+
+export type CompareResult = {
+  same: boolean;
+  binary: boolean;
+  sizeA: number;
+  sizeB: number;
+  truncated: boolean;
+  lines: DiffLine[];
+};
+
+export type UndoAction =
+  | { kind: "rename"; from: string; to: string }
+  | { kind: "mkdir"; path: string }
+  | { kind: "copy"; destinations: string[] }
+  | { kind: "move"; items: { from: string; to: string }[] };
 
 export type SortKey = "name" | "size" | "modified" | "type";
 export type SortDir = "asc" | "desc";
@@ -253,6 +288,7 @@ export type DialogState =
   | { type: "launchers" }
   | { type: "network"; editing: NetworkLocation | null }
   | { type: "preview"; path: string; name: string }
+  | { type: "compare"; pathA: string; pathB: string }
   | { type: "shortcuts" }
   | { type: "settings" }
   | {

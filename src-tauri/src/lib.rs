@@ -24,6 +24,7 @@ pub fn run() {
             commands::system::disk_space,
             commands::system::get_file_info,
             commands::system::dir_stats,
+            commands::compare::compare_files,
             commands::fs::list_dir,
             commands::fs::mkdir,
             commands::fs::rename,

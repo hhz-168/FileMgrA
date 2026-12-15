@@ -4,6 +4,7 @@
   import { app } from "$lib/state/app.svelte";
   import ContextMenu from "$lib/components/ContextMenu.svelte";
   import Dialogs from "$lib/components/Dialogs.svelte";
+  import Icon from "$lib/components/Icon.svelte";
   import PaneGrid from "$lib/components/PaneGrid.svelte";
   import ProgressPanel from "$lib/components/ProgressPanel.svelte";
   import Sidebar from "$lib/components/Sidebar.svelte";
@@ -91,6 +92,10 @@
         case "w":
           event.preventDefault();
           if (tab) app.closeTab(paneId, tab.id);
+          return;
+        case "z":
+          event.preventDefault();
+          void app.undo();
           return;
         case "c":
           if (tab && tab.selection.length > 0) {
@@ -204,6 +209,16 @@
     <Dialogs />
     <ToastStack />
     <ProgressPanel />
+    {#if app.dragGhost}
+      <div
+        class="drag-ghost"
+        class:copy={app.dragGhost.copy}
+        style="left: {app.dragGhost.x + 14}px; top: {app.dragGhost.y + 14}px"
+      >
+        <Icon name={app.dragGhost.copy ? "copy" : "cut"} size={14} />
+        <span>{app.dragGhost.label}</span>
+      </div>
+    {/if}
   </div>
 {:else}
   <div class="splash">
@@ -262,6 +277,31 @@
     height: 100%;
     object-fit: cover;
     display: block;
+  }
+
+  .drag-ghost {
+    position: fixed;
+    z-index: 2000;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    max-width: 280px;
+    padding: 5px 10px;
+    border: 1px solid var(--border-strong);
+    border-radius: 999px;
+    background: var(--bg-panel);
+    color: var(--text);
+    box-shadow: var(--shadow-md);
+    font-size: 12px;
+    pointer-events: none;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .drag-ghost.copy {
+    border-color: color-mix(in srgb, var(--accent) 50%, var(--border));
+    color: var(--accent);
   }
 
   .splash-text {

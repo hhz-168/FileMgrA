@@ -1,4 +1,5 @@
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { locale, t as tStore } from "svelte-i18n";
 import { get } from "svelte/store";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
@@ -18,6 +19,7 @@ import type {
   Launcher,
   LauncherInput,
   LayoutPreset,
+  LayoutSizing,
   MenuItem,
   NetworkLocation,
   NetworkLocationInput,
@@ -25,12 +27,15 @@ import type {
   OpResult,
   Pane,
   PaneTab,
+  RenameState,
   SearchBatch,
   SearchDone,
   SortDir,
   SortKey,
   SystemDirs,
   Toast,
+  UndoAction,
+  ViewMode,
   Operation,
 } from "$lib/types";
 import { basename, dirname, sortEntries } from "$lib/utils";
@@ -69,6 +74,47 @@ function layoutCount(layout: LayoutPreset): number {
   }
 }
 
+export const ALL_LAYOUTS: LayoutPreset[] = ["1", "2v", "2h", "3v", "4v", "4grid"];
+
+export function defaultLayoutSizing(layout: LayoutPreset): LayoutSizing {
+  switch (layout) {
+    case "2v":
+      return { cols: [0.5, 0.5], rows: [1] };
+    case "2h":
+      return { cols: [1], rows: [0.5, 0.5] };
+    case "3v":
+      return { cols: [1 / 3, 1 / 3, 1 / 3], rows: [1] };
+    case "4v":
+      return { cols: [0.25, 0.25, 0.25, 0.25], rows: [1] };
+    case "4grid":
+      return { cols: [0.5, 0.5], rows: [0.5, 0.5] };
+    default:
+      return { cols: [1], rows: [1] };
+  }
+}
+
+function normalizeSizing(value: unknown, layout: LayoutPreset): LayoutSizing {
+  const def = defaultLayoutSizing(layout);
+  if (!value || typeof value !== "object") return def;
+  const raw = value as { cols?: unknown; rows?: unknown };
+  const read = (arr: unknown, expected: number): number[] | null => {
+    if (!Array.isArray(arr) || arr.length !== expected) return null;
+    const nums = arr.map((item) => Number(item));
+    if (nums.some((num) => !Number.isFinite(num) || num <= 0)) return null;
+    const sum = nums.reduce((a, b) => a + b, 0);
+    return nums.map((num) => num / sum);
+  };
+  return {
+    cols: read(raw.cols, def.cols.length) ?? def.cols,
+    rows: read(raw.rows, def.rows.length) ?? def.rows,
+  };
+}
+
+function defaultKeyForExtension(ext: string | null | undefined): string {
+  const clean = (ext ?? "").toLowerCase();
+  return clean || "__noext__";
+}
+
 type LoadOpts = {
   history?: "push" | "none" | "initial";
   silent?: boolean;
@@ -83,6 +129,15 @@ class AppState {
   activePaneId = $state("pane-1");
   showHidden = $state(false);
   sidebarOpen = $state(true);
+  viewMode = $state<ViewMode>("list");
+  layoutSizing = $state<Record<string, LayoutSizing>>({});
+  openWithDefaults = $state<Record<string, string>>({});
+  renaming = $state<RenameState | null>(null);
+  undoStack = $state<UndoAction[]>([]);
+  dragActive = $state(false);
+  dragHoverDir = $state<string | null>(null);
+  dragGhost = $state<{ x: number; y: number; label: string; copy: boolean } | null>(null);
+  externalDropDir = $state<string | null>(null);
   systemDirs = $state<SystemDirs | null>(null);
   drives = $state<DriveInfo[]>([]);
   launchers = $state<Launcher[]>([]);
@@ -98,6 +153,10 @@ class AppState {
   addressDraft = $state("");
 
   // 非響應式內部狀態
+  dragPaths: string[] = [];
+  dragSourcePaneId: string | null = null;
+  dragTab: { paneId: string; tabId: string } | null = null;
+  private undoing = false;
   watchedPaths = new Set<string>();
   private unlisteners: UnlistenFn[] = [];
   private saveTimer: ReturnType<typeof setTimeout> | null = null;
@@ -131,6 +190,27 @@ class AppState {
     }
     if (typeof saved.showHidden === "boolean") this.showHidden = saved.showHidden;
     if (typeof saved.sidebarOpen === "boolean") this.sidebarOpen = saved.sidebarOpen;
+    if (saved.viewMode === "list" || saved.viewMode === "grid") {
+      this.viewMode = saved.viewMode;
+    }
+    const savedSizes =
+      saved.layoutSizing && typeof saved.layoutSizing === "object"
+        ? (saved.layoutSizing as Record<string, unknown>)
+        : {};
+    const sizing: Record<string, LayoutSizing> = {};
+    for (const layout of ALL_LAYOUTS) {
+      sizing[layout] = normalizeSizing(savedSizes[layout], layout);
+    }
+    this.layoutSizing = sizing;
+    if (saved.openWithDefaults && typeof saved.openWithDefaults === "object") {
+      const clean: Record<string, string> = {};
+      for (const [key, value] of Object.entries(
+        saved.openWithDefaults as Record<string, unknown>
+      )) {
+        if (typeof value === "string" && value) clean[key] = value;
+      }
+      this.openWithDefaults = clean;
+    }
     const savedPaths = Array.isArray(saved.panePaths)
       ? (saved.panePaths as unknown[]).map((p) => (typeof p === "string" ? p : ""))
       : [];
@@ -208,6 +288,33 @@ class AppState {
         if (event.payload.error) search.error = event.payload.error;
       })
     );
+    try {
+      this.unlisteners.push(
+        await getCurrentWebview().onDragDropEvent((event) => {
+          if (event.payload.type === "leave") {
+            this.externalDropDir = null;
+            return;
+          }
+          const scale = window.devicePixelRatio || 1;
+          const x = event.payload.position.x / scale;
+          const y = event.payload.position.y / scale;
+          const element = document.elementFromPoint(x, y);
+          const holder = element?.closest("[data-drop-dir]") as HTMLElement | null;
+          const dest = holder?.dataset.dropDir || "";
+          if (event.payload.type === "drop") {
+            this.externalDropDir = null;
+            const target = dest || this.getActiveTab()?.path || "";
+            if (target && event.payload.paths.length > 0) {
+              void this.importDropped(event.payload.paths, target);
+            }
+            return;
+          }
+          this.externalDropDir = dest || null;
+        })
+      );
+    } catch {
+      // 某些環境不支援 webview 拖放事件，忽略即可
+    }
   }
 
   createTab(path: string): PaneTab {
@@ -536,7 +643,58 @@ class AppState {
       await this.navigate(tab, entry.path);
       return;
     }
+    const launcher = this.defaultLauncherFor(entry.extension);
+    if (launcher) {
+      await this.openWith(launcher.id, [entry.path]);
+      return;
+    }
     await this.openDefault(entry.path);
+  }
+
+  defaultLauncherFor(ext: string | null | undefined) {
+    const id = this.openWithDefaults[defaultKeyForExtension(ext)];
+    if (!id) return null;
+    const launcher = this.launchers.find((item) => item.id === id);
+    if (!launcher || !launcher.available || launcher.kind === "terminal") return null;
+    return launcher;
+  }
+
+  private setDefaultLauncherForTargets(launcherId: string, targets: DirEntryInfo[]) {
+    const files = targets.filter((item) => !item.isDir);
+    if (files.length === 0) return;
+    const next = { ...this.openWithDefaults };
+    let primaryKey = "";
+    for (const file of files) {
+      const key = defaultKeyForExtension(file.extension);
+      next[key] = launcherId;
+      if (!primaryKey) primaryKey = key;
+    }
+    this.openWithDefaults = next;
+    this.saveSoon();
+    const launcher = this.launchers.find((item) => item.id === launcherId);
+    if (launcher && primaryKey) {
+      const extLabel = primaryKey === "__noext__" ? t("list.file") : `.${primaryKey}`;
+      this.toast("success", t("toast.defaultSet", { name: launcher.name, ext: extLabel }));
+    }
+  }
+
+  clearDefaultLauncher(ext: string | null | undefined) {
+    const key = defaultKeyForExtension(ext);
+    if (!(key in this.openWithDefaults)) return;
+    const next = { ...this.openWithDefaults };
+    delete next[key];
+    this.openWithDefaults = next;
+    this.saveSoon();
+    this.toast("info", t("toast.defaultCleared"));
+  }
+
+  async openWithAndRemember(launcherId: string, targets: DirEntryInfo[]) {
+    if (targets.length === 0) return;
+    await this.openWith(
+      launcherId,
+      targets.map((item) => item.path)
+    );
+    this.setDefaultLauncherForTargets(launcherId, targets);
   }
 
   async openDefault(path: string) {
@@ -668,6 +826,19 @@ class AppState {
       if (kind === "move") {
         for (const source of sources) affected.add(dirname(source));
       }
+      if (!this.undoing && result.succeeded.length > 0) {
+        if (kind === "copy" && result.destinations.length === result.succeeded.length) {
+          this.pushUndo({ kind: "copy", destinations: [...result.destinations] });
+        } else if (kind === "move" && result.destinations.length === result.succeeded.length) {
+          this.pushUndo({
+            kind: "move",
+            items: result.succeeded.map((from, index) => ({
+              from,
+              to: result.destinations[index],
+            })),
+          });
+        }
+      }
       await this.refreshTabsByPaths(affected);
       this.updateDiskSpace();
       return result;
@@ -746,6 +917,7 @@ class AppState {
     try {
       const created = await api.mkdir(tab.path, trimmed);
       this.toast("success", t("toast.created", { name: trimmed }));
+      if (!this.undoing) this.pushUndo({ kind: "mkdir", path: created });
       await this.reloadTab(tab);
       if (tab.listing?.entries.some((entry) => entry.path === created)) {
         tab.selection = [created];
@@ -757,27 +929,212 @@ class AppState {
     }
   }
 
-  async renameEntry(tab: PaneTab, entry: DirEntryInfo) {
-    const name = await this.prompt({
-      title: t("dialog.renameTitle"),
-      initial: entry.name,
-      placeholder: t("dialog.namePlaceholder"),
-      confirmLabel: t("common.ok"),
-    });
-    if (!name || !name.trim() || name.trim() === entry.name) return;
-    const trimmed = name.trim();
+  renameEntry(tab: PaneTab, entry: DirEntryInfo) {
+    this.startRename(tab, entry);
+  }
+
+  startRename(tab: PaneTab, entry: DirEntryInfo) {
+    if (!tab.selection.includes(entry.path)) {
+      tab.selection = [entry.path];
+      tab.focusPath = entry.path;
+      tab.anchorPath = entry.path;
+    }
+    this.renaming = { tabId: tab.id, path: entry.path };
+  }
+
+  cancelRename() {
+    this.renaming = null;
+  }
+
+  async commitRename(tab: PaneTab, entry: DirEntryInfo, newName: string): Promise<boolean> {
+    const trimmed = newName.trim();
+    if (!trimmed || trimmed === entry.name) {
+      this.renaming = null;
+      return true;
+    }
     try {
       const renamed = await api.rename(entry.path, trimmed);
       this.toast("success", t("toast.renamed", { name: trimmed }));
+      this.renaming = null;
+      if (!this.undoing) this.pushUndo({ kind: "rename", from: entry.path, to: renamed });
       await this.reloadTab(tab);
       if (tab.listing?.entries.some((item) => item.path === renamed)) {
         tab.selection = [renamed];
         tab.focusPath = renamed;
         tab.anchorPath = renamed;
       }
+      return true;
     } catch (err) {
       this.errorToast(err);
+      return false;
     }
+  }
+
+  // ---------- 檢視、版面與復原 ----------
+  setViewMode(mode: ViewMode) {
+    if (this.viewMode === mode) return;
+    this.viewMode = mode;
+    this.saveSoon();
+  }
+
+  getSizing(layout: LayoutPreset): LayoutSizing {
+    return this.layoutSizing[layout] ?? defaultLayoutSizing(layout);
+  }
+
+  setSizing(layout: LayoutPreset, sizing: LayoutSizing) {
+    this.layoutSizing = { ...this.layoutSizing, [layout]: sizing };
+    this.saveSoon();
+  }
+
+  resetSizing(layout: LayoutPreset) {
+    this.setSizing(layout, defaultLayoutSizing(layout));
+  }
+
+  private pushUndo(action: UndoAction) {
+    this.undoStack.push(action);
+    if (this.undoStack.length > 30) this.undoStack.shift();
+  }
+
+  async undo() {
+    const action = this.undoStack.pop();
+    if (!action) {
+      this.toast("info", t("toast.nothingToUndo"));
+      return;
+    }
+    this.undoing = true;
+    const affected = new Set<string>();
+    let ok = true;
+    try {
+      if (action.kind === "rename") {
+        try {
+          await api.rename(action.to, basename(action.from));
+          affected.add(dirname(action.to));
+          affected.add(dirname(action.from));
+        } catch (err) {
+          this.errorToast(err);
+          ok = false;
+        }
+      } else if (action.kind === "mkdir") {
+        try {
+          const listing = await api.listDir(action.path);
+          if (listing.entries.length > 0) {
+            this.toast("error", t("toast.undoFolderNotEmpty"));
+            ok = false;
+          } else {
+            const result = await api.deleteToTrash([action.path]);
+            if (result.failed.length > 0) {
+              this.toast("error", t("toast.undoFailed"));
+              ok = false;
+            }
+            affected.add(dirname(action.path));
+          }
+        } catch (err) {
+          this.errorToast(err);
+          ok = false;
+        }
+      } else if (action.kind === "copy") {
+        try {
+          const result = await api.deleteToTrash(action.destinations);
+          if (result.failed.length > 0) {
+            this.toast("error", t("toast.undoFailed"));
+            ok = false;
+          }
+          for (const dest of action.destinations) affected.add(dirname(dest));
+        } catch (err) {
+          this.errorToast(err);
+          ok = false;
+        }
+      } else if (action.kind === "move") {
+        for (const item of action.items) {
+          try {
+            const result = await api.moveFiles(newId("op"), [item.to], dirname(item.from), "rename");
+            if (result.failed.length > 0 || result.succeeded.length === 0) {
+              ok = false;
+            }
+            affected.add(dirname(item.to));
+            affected.add(dirname(item.from));
+          } catch (err) {
+            this.errorToast(err);
+            ok = false;
+          }
+        }
+      }
+      if (ok) this.toast("success", t("toast.undoDone"));
+      if (affected.size > 0) {
+        await this.refreshTabsByPaths(affected);
+        this.updateDiskSpace();
+      }
+    } finally {
+      this.undoing = false;
+    }
+  }
+
+  // ---------- 拖放與分頁排序 ----------
+  startPathDrag(paths: string[], sourcePaneId: string) {
+    const unique = [...new Set(paths)];
+    if (unique.length === 0) return;
+    this.dragPaths = unique;
+    this.dragSourcePaneId = sourcePaneId;
+    this.dragActive = true;
+    this.dragHoverDir = null;
+  }
+
+  updateDragGhost(clientX: number, clientY: number, copy: boolean) {
+    const count = this.dragPaths.length;
+    if (count === 0) {
+      this.dragGhost = null;
+      return;
+    }
+    const target = count === 1 ? basename(this.dragPaths[0]) : t("drag.items", { count });
+    const label = `${t(copy ? "drag.copy" : "drag.move")}：${target}`;
+    this.dragGhost = { x: clientX, y: clientY, label, copy };
+  }
+
+  endPathDrag() {
+    this.dragPaths = [];
+    this.dragSourcePaneId = null;
+    this.dragActive = false;
+    this.dragHoverDir = null;
+    this.dragGhost = null;
+  }
+
+  startTabDrag(paneId: string, tabId: string) {
+    this.dragTab = { paneId, tabId };
+  }
+
+  endTabDrag() {
+    this.dragTab = null;
+  }
+
+  reorderTab(paneId: string, fromTabId: string, toTabId: string) {
+    if (fromTabId === toTabId) return;
+    const pane = this.getPane(paneId);
+    if (!pane) return;
+    const from = pane.tabs.findIndex((item) => item.id === fromTabId);
+    const to = pane.tabs.findIndex((item) => item.id === toTabId);
+    if (from === -1 || to === -1) return;
+    const [moved] = pane.tabs.splice(from, 1);
+    pane.tabs.splice(to, 0, moved);
+    this.saveSoon();
+  }
+
+  async dropPathsInto(targetDir: string, sourcePaneId: string | null, copy: boolean) {
+    const paths = [...this.dragPaths];
+    this.endPathDrag();
+    if (paths.length === 0) return;
+    if (sourcePaneId) {
+      const sourceTab = this.getActiveTab(sourcePaneId);
+      if (sourceTab && sourceTab.path === targetDir) {
+        if (!copy) return;
+        // 同目錄拖放：複製副本
+      }
+    }
+    await this.performTransfer(copy ? "copy" : "move", paths, targetDir);
+  }
+
+  async importDropped(paths: string[], destDir: string) {
+    if (paths.length === 0) return;
+    await this.performTransfer("copy", paths, destDir);
   }
 
   // ---------- 分頁與版面 ----------
@@ -1017,23 +1374,47 @@ class AppState {
     this.contextMenu = null;
   }
 
-  private buildOpenWithItems(paths: string[], isDir: boolean): MenuItem[] {
+  private buildOpenWithItems(targets: DirEntryInfo[], isDir: boolean): MenuItem[] {
     const items: MenuItem[] = [];
+    const paths = targets.map((item) => item.path);
+    const fileTargets = targets.filter((item) => !item.isDir);
+    const primaryFile = fileTargets[0];
+    const defaultKey = primaryFile ? defaultKeyForExtension(primaryFile.extension) : null;
+    const defaultId = defaultKey ? this.openWithDefaults[defaultKey] : undefined;
+    let availableCount = 0;
     for (const launcher of this.launchers) {
       if (!launcher.available || launcher.kind === "terminal") continue;
+      availableCount += 1;
+      const isDefault = launcher.id === defaultId;
       items.push({
-        label: launcher.name,
+        label: launcher.name + (isDefault ? t("context.defaultSuffix") : ""),
         icon: launcher.icon ?? "code",
-        action: () => void this.openWith(launcher.id, paths),
+        action: () => void this.openWithAndRemember(launcher.id, targets),
       });
     }
     if (items.length > 0) items.push({ type: "separator" });
-    if (isDir) {
+    if (isDir && paths[0]) {
       // 目錄常用：在終端機開啟
       items.push({
         label: t("context.openInTerminal"),
         icon: "terminal",
         action: () => void this.openInTerminal(paths[0]),
+      });
+    }
+    if (defaultKey && defaultId) {
+      const launcher = this.launchers.find((item) => item.id === defaultId);
+      items.push({
+        label: t("context.clearDefaultOpenWith", { name: launcher?.name ?? defaultId }),
+        icon: "x",
+        action: () => this.clearDefaultLauncher(primaryFile?.extension),
+      });
+    }
+    if (availableCount === 0) {
+      items.push({
+        label: t("context.noLaunchers"),
+        icon: "external",
+        disabled: true,
+        action: () => {},
       });
     }
     items.push({
@@ -1088,11 +1469,24 @@ class AppState {
       type: "submenu",
       label: t("context.openWith"),
       icon: "external",
-      items: this.buildOpenWithItems(
-        targets.map((target) => target.path),
-        primary.isDir
-      ),
+      items: this.buildOpenWithItems(targets.length > 0 ? targets : [primary], primary.isDir),
     });
+    if (
+      targets.length === 2 &&
+      targets.every((target) => !target.isDir)
+    ) {
+      items.push({
+        label: t("context.compareFiles"),
+        icon: "compare",
+        action: () => {
+          this.dialog = {
+            type: "compare",
+            pathA: targets[0].path,
+            pathB: targets[1].path,
+          };
+        },
+      });
+    }
     items.push({
       label: t("context.revealInFileManager"),
       icon: "folder-open",
@@ -1325,6 +1719,9 @@ class AppState {
       layout: this.layout,
       showHidden: this.showHidden,
       sidebarOpen: this.sidebarOpen,
+      viewMode: this.viewMode,
+      layoutSizing: this.layoutSizing,
+      openWithDefaults: this.openWithDefaults,
       panePaths: this.panes.map((pane) => this.getActiveTabByPane(pane)?.path ?? ""),
     };
     try {

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onDestroy } from "svelte";
   import { t } from "svelte-i18n";
   import { translateError } from "$lib/i18n";
   import { app, titleForTab } from "$lib/state/app.svelte";
@@ -18,7 +19,70 @@
   } = $props();
 
   let addressInput = $state<HTMLInputElement | null>(null);
+  let dragOverTabId = $state<string | null>(null);
+  let suppressTabClick = false;
+  let pendingTabDrag: { x: number; y: number; tabId: string } | null = null;
+  let draggingTabId: string | null = null;
   const tab = $derived(app.getActiveTabByPane(pane));
+
+  function removeTabDragListeners() {
+    window.removeEventListener("pointermove", onTabPointerMove);
+    window.removeEventListener("pointerup", onTabPointerUp);
+    window.removeEventListener("pointercancel", onTabPointerUp);
+  }
+
+  onDestroy(() => {
+    removeTabDragListeners();
+    if (draggingTabId) app.endTabDrag();
+  });
+
+  function startTabPointerDrag(event: PointerEvent, tabId: string) {
+    if (event.button !== 0) return;
+    const target = event.target as HTMLElement;
+    if (target.closest(".tab-close")) return;
+    pendingTabDrag = { x: event.clientX, y: event.clientY, tabId };
+    draggingTabId = null;
+    dragOverTabId = null;
+    window.addEventListener("pointermove", onTabPointerMove);
+    window.addEventListener("pointerup", onTabPointerUp);
+    window.addEventListener("pointercancel", onTabPointerUp);
+  }
+
+  function onTabPointerMove(event: PointerEvent) {
+    if (!pendingTabDrag) return;
+    if (!draggingTabId) {
+      const dx = event.clientX - pendingTabDrag.x;
+      const dy = event.clientY - pendingTabDrag.y;
+      if (dx * dx + dy * dy < 36) return;
+      draggingTabId = pendingTabDrag.tabId;
+      app.startTabDrag(pane.id, pendingTabDrag.tabId);
+    }
+    const element = document.elementFromPoint(event.clientX, event.clientY);
+    const tabEl = element?.closest(".pane-tab") as HTMLElement | null;
+    const overId = tabEl?.dataset.tabId ?? null;
+    const overPaneId = tabEl?.closest("[data-pane-id]")?.getAttribute("data-pane-id");
+    dragOverTabId =
+      overId && overId !== pendingTabDrag.tabId && overPaneId === pane.id ? overId : null;
+  }
+
+  function onTabPointerUp() {
+    const drag = pendingTabDrag;
+    const dragging = draggingTabId;
+    const overId = dragOverTabId;
+    pendingTabDrag = null;
+    draggingTabId = null;
+    dragOverTabId = null;
+    removeTabDragListeners();
+    if (!drag || !dragging) return;
+    app.endTabDrag();
+    suppressTabClick = true;
+    setTimeout(() => {
+      suppressTabClick = false;
+    }, 0);
+    if (overId && overId !== drag.tabId) {
+      app.reorderTab(pane.id, drag.tabId, overId);
+    }
+  }
 
   $effect(() => {
     if (app.editingAddress && isActive && addressInput) {
@@ -75,6 +139,8 @@
   role="region"
   aria-label="Pane {index + 1}"
   data-pane-index={index}
+  data-pane-id={pane.id}
+  data-drop-dir={tab?.path ?? undefined}
   onmousedown={() => app.activatePane(pane.id)}
 >
   <div class="pane-tabs" role="tablist">
@@ -82,11 +148,21 @@
       <div
         class="pane-tab"
         class:active={tabItem.id === pane.activeTabId}
+        class:drag-over={dragOverTabId === tabItem.id}
         role="tab"
         tabindex="0"
+        data-tab-id={tabItem.id}
+        data-pane-id={pane.id}
         aria-selected={tabItem.id === pane.activeTabId}
         title={tabItem.search ? tabItem.search.root : tabItem.path}
-        onclick={() => void app.setActiveTab(pane.id, tabItem.id)}
+        onpointerdown={(event) => startTabPointerDrag(event, tabItem.id)}
+        onclick={() => {
+          if (suppressTabClick) {
+            suppressTabClick = false;
+            return;
+          }
+          void app.setActiveTab(pane.id, tabItem.id);
+        }}
         onkeydown={(event) => {
           if (event.key === "Enter" || event.key === " ") {
             event.preventDefault();
@@ -379,6 +455,12 @@
     color: var(--text);
     box-shadow: var(--shadow-sm);
     font-weight: 550;
+  }
+
+  .pane-tab.drag-over {
+    box-shadow: inset 2px 0 0 var(--accent);
+    background: var(--accent-soft);
+    color: var(--accent);
   }
 
   .tab-title {

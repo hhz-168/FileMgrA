@@ -1,6 +1,7 @@
 <script lang="ts">
   import { app } from "$lib/state/app.svelte";
   import ConfirmDialog from "./dialogs/ConfirmDialog.svelte";
+  import CompareDialog from "./dialogs/CompareDialog.svelte";
   import ConflictDialog from "./dialogs/ConflictDialog.svelte";
   import LaunchersDialog from "./dialogs/LaunchersDialog.svelte";
   import NetworkDialog from "./dialogs/NetworkDialog.svelte";
@@ -41,6 +42,8 @@
     <NetworkDialog editing={app.dialog.editing} />
   {:else if app.dialog.type === "preview"}
     <PreviewDialog path={app.dialog.path} name={app.dialog.name} />
+  {:else if app.dialog.type === "compare"}
+    <CompareDialog pathA={app.dialog.pathA} pathB={app.dialog.pathB} />
   {:else if app.dialog.type === "shortcuts"}
     <ShortcutsDialog />
   {:else if app.dialog.type === "settings"}
