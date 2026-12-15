@@ -1,0 +1,1428 @@
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { locale, t as tStore } from "svelte-i18n";
+import { get } from "svelte/store";
+import { writeText } from "@tauri-apps/plugin-clipboard-manager";
+import { api, toAppError } from "$lib/api";
+import { ensureLocaleLoaded, setupI18n, translateError, type TranslationValues } from "$lib/i18n";
+import type {
+  AppError,
+  ClipboardState,
+  ConflictInfo,
+  ConflictPolicy,
+  DialogState,
+  DirEntryInfo,
+  DiskSpace,
+  DriveInfo,
+  Failure,
+  FileInfo,
+  Launcher,
+  LauncherInput,
+  LayoutPreset,
+  MenuItem,
+  NetworkLocation,
+  NetworkLocationInput,
+  OpProgress,
+  OpResult,
+  Pane,
+  PaneTab,
+  SearchBatch,
+  SearchDone,
+  SortDir,
+  SortKey,
+  SystemDirs,
+  Toast,
+  Operation,
+} from "$lib/types";
+import { basename, dirname, sortEntries } from "$lib/utils";
+
+const t = (key: string, values?: TranslationValues): string => {
+  const fn = get(tStore);
+  return fn(key, values ? { values } : undefined);
+};
+
+let idCounter = 0;
+function newId(prefix: string): string {
+  idCounter += 1;
+  return `${prefix}-${Date.now().toString(36)}-${idCounter}`;
+}
+
+function isMac(): boolean {
+  if (typeof navigator === "undefined") return false;
+  return /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent);
+}
+
+export function modKeyLabel(): string {
+  return isMac() ? "⌘" : "Ctrl+";
+}
+
+function layoutCount(layout: LayoutPreset): number {
+  switch (layout) {
+    case "1":
+      return 1;
+    case "2v":
+    case "2h":
+      return 2;
+    case "3v":
+      return 3;
+    default:
+      return 4;
+  }
+}
+
+type LoadOpts = {
+  history?: "push" | "none" | "initial";
+  silent?: boolean;
+  keepSelection?: boolean;
+};
+
+class AppState {
+  ready = $state(false);
+  locale = $state("zh-TW");
+  layout = $state<LayoutPreset>("1");
+  panes = $state<Pane[]>([]);
+  activePaneId = $state("pane-1");
+  showHidden = $state(false);
+  sidebarOpen = $state(true);
+  systemDirs = $state<SystemDirs | null>(null);
+  drives = $state<DriveInfo[]>([]);
+  launchers = $state<Launcher[]>([]);
+  networkLocations = $state<NetworkLocation[]>([]);
+  mountedNetworks = $state<Record<string, string>>({});
+  clipboard = $state<ClipboardState | null>(null);
+  toasts = $state<Toast[]>([]);
+  operations = $state<Operation[]>([]);
+  diskSpace = $state<DiskSpace | null>(null);
+  dialog = $state<DialogState | null>(null);
+  contextMenu = $state<{ x: number; y: number; items: MenuItem[] } | null>(null);
+  editingAddress = $state(false);
+  addressDraft = $state("");
+
+  // 非響應式內部狀態
+  watchedPaths = new Set<string>();
+  private unlisteners: UnlistenFn[] = [];
+  private saveTimer: ReturnType<typeof setTimeout> | null = null;
+  private diskTimer: ReturnType<typeof setTimeout> | null = null;
+  private toastSeq = 0;
+  private refreshTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private confirmResolver: ((value: boolean) => void) | null = null;
+  private promptResolver: ((value: string | null) => void) | null = null;
+  private conflictResolver: ((value: ConflictPolicy | null) => void) | null = null;
+
+  // ---------- 啟動 ----------
+  async init() {
+    if (this.ready) return;
+    setupI18n();
+
+    let saved: Record<string, unknown> = {};
+    try {
+      saved = (await api.loadSettings()) ?? {};
+    } catch {
+      saved = {};
+    }
+
+    if (typeof saved.locale === "string") {
+      await this.changeLocale(saved.locale, false);
+    }
+    if (typeof saved.layout === "string") {
+      const layouts: LayoutPreset[] = ["1", "2v", "2h", "3v", "4v", "4grid"];
+      if (layouts.includes(saved.layout as LayoutPreset)) {
+        this.layout = saved.layout as LayoutPreset;
+      }
+    }
+    if (typeof saved.showHidden === "boolean") this.showHidden = saved.showHidden;
+    if (typeof saved.sidebarOpen === "boolean") this.sidebarOpen = saved.sidebarOpen;
+    const savedPaths = Array.isArray(saved.panePaths)
+      ? (saved.panePaths as unknown[]).map((p) => (typeof p === "string" ? p : ""))
+      : [];
+
+    let home = "";
+    try {
+      const [dirs, drives] = await Promise.all([api.getSystemDirs(), api.listDrives()]);
+      this.systemDirs = dirs;
+      this.drives = drives;
+      home = dirs.home;
+    } catch (err) {
+      try {
+        home = await api.homeDir();
+      } catch {
+        home = "/";
+      }
+    }
+    if (!home) home = "/";
+
+    this.panes = Array.from({ length: 4 }, (_, index) => {
+      const path = savedPaths[index] || home;
+      const tab = this.createTab(path);
+      return { id: `pane-${index + 1}`, tabs: [tab], activeTabId: tab.id };
+    });
+    this.activePaneId = "pane-1";
+
+    const [launchers, networks] = await Promise.all([
+      api.listLaunchers().catch(() => [] as Launcher[]),
+      api.listNetworkLocations().catch(() => [] as NetworkLocation[]),
+    ]);
+    this.launchers = launchers;
+    this.networkLocations = networks;
+
+    await this.listenEvents();
+    this.ready = true;
+
+    await Promise.all(this.visiblePanes().map((pane) => this.ensurePaneLoaded(pane)));
+    this.syncWatchers();
+    this.updateDiskSpace();
+  }
+
+  private async listenEvents() {
+    this.unlisteners.push(
+      await listen<OpProgress>("op-progress", (event) => {
+        const progress = event.payload;
+        const op = this.operations.find((item) => item.opId === progress.opId);
+        if (!op) return;
+        op.current = progress.current;
+        op.total = progress.total;
+        op.currentFile = progress.currentFile;
+        op.bytesDone = progress.bytesDone;
+        op.bytesTotal = progress.bytesTotal;
+      })
+    );
+    this.unlisteners.push(
+      await listen<{ path: string }>("dir-changed", (event) => {
+        this.onDirChanged(event.payload.path);
+      })
+    );
+    this.unlisteners.push(
+      await listen<SearchBatch>("search-batch", (event) => {
+        const search = this.findSearch(event.payload.searchId);
+        if (!search) return;
+        search.results.push(...event.payload.entries);
+      })
+    );
+    this.unlisteners.push(
+      await listen<SearchDone>("search-done", (event) => {
+        const search = this.findSearch(event.payload.searchId);
+        if (!search) return;
+        search.running = false;
+        search.done = true;
+        search.total = event.payload.total;
+        search.cancelled = event.payload.cancelled;
+        if (event.payload.error) search.error = event.payload.error;
+      })
+    );
+  }
+
+  createTab(path: string): PaneTab {
+    return {
+      id: newId("tab"),
+      path,
+      address: path,
+      listing: null,
+      loading: false,
+      error: null,
+      selection: [],
+      focusPath: null,
+      anchorPath: null,
+      sortKey: "name",
+      sortDir: "asc",
+      history: [],
+      historyIndex: -1,
+      filter: "",
+      search: null,
+      loadSeq: 0,
+    };
+  }
+
+  // ---------- 存取輔助 ----------
+  getPane(paneId: string): Pane | undefined {
+    return this.panes.find((pane) => pane.id === paneId);
+  }
+
+  getActivePane(): Pane | undefined {
+    return this.getPane(this.activePaneId) ?? this.panes[0];
+  }
+
+  getActiveTab(paneId?: string): PaneTab | undefined {
+    return this.getActiveTabByPane(this.getPane(paneId ?? this.activePaneId));
+  }
+
+  getActiveTabByPane(pane: Pane | undefined): PaneTab | undefined {
+    if (!pane) return undefined;
+    return pane.tabs.find((tab) => tab.id === pane.activeTabId) ?? pane.tabs[0];
+  }
+
+  visiblePanes(): Pane[] {
+    return this.panes.slice(0, layoutCount(this.layout));
+  }
+
+  isPaneVisible(paneId: string): boolean {
+    return this.visiblePanes().some((pane) => pane.id === paneId);
+  }
+
+  private findTab(tabId: string): { pane: Pane; tab: PaneTab } | null {
+    for (const pane of this.panes) {
+      const tab = pane.tabs.find((item) => item.id === tabId);
+      if (tab) return { pane, tab };
+    }
+    return null;
+  }
+
+  private findSearch(searchId: string) {
+    for (const pane of this.panes) {
+      for (const tab of pane.tabs) {
+        if (tab.search?.id === searchId) return tab.search;
+      }
+    }
+    return null;
+  }
+
+  private async ensurePaneLoaded(pane: Pane) {
+    const tab = this.getActiveTabByPane(pane);
+    if (tab && !tab.listing && !tab.loading) {
+      await this.loadTab(tab, tab.path, { history: "initial" });
+    }
+  }
+
+  // ---------- 目錄載入與導航 ----------
+  async loadTab(tab: PaneTab, path: string, opts: LoadOpts = {}): Promise<boolean> {
+    const target = path.trim();
+    if (!target) return false;
+    const seq = ++tab.loadSeq;
+    if (!opts.silent) tab.loading = true;
+    tab.error = null;
+    try {
+      const listing = await api.listDir(target);
+      if (seq !== tab.loadSeq) return false;
+      tab.listing = listing;
+      tab.path = listing.path;
+      tab.address = listing.path;
+      tab.loading = false;
+      if (!opts.silent) tab.search = null;
+      if (!opts.keepSelection) {
+        tab.selection = [];
+        tab.focusPath = null;
+        tab.anchorPath = null;
+      } else {
+        const valid = new Set(listing.entries.map((entry) => entry.path));
+        tab.selection = tab.selection.filter((p) => valid.has(p));
+        if (tab.focusPath && !valid.has(tab.focusPath)) tab.focusPath = null;
+        if (tab.anchorPath && !valid.has(tab.anchorPath)) tab.anchorPath = null;
+      }
+      if (!opts.silent) tab.filter = "";
+      const mode = opts.history ?? "push";
+      if (mode === "initial" || tab.history.length === 0) {
+        tab.history = [listing.path];
+        tab.historyIndex = 0;
+      } else if (mode === "push") {
+        const current = tab.history[tab.historyIndex];
+        if (current !== listing.path) {
+          tab.history = tab.history.slice(0, tab.historyIndex + 1);
+          tab.history.push(listing.path);
+          tab.historyIndex = tab.history.length - 1;
+        }
+      }
+      if (!opts.silent) this.onTabChanged();
+      return true;
+    } catch (err) {
+      if (seq !== tab.loadSeq) return false;
+      tab.loading = false;
+      tab.error = toAppError(err);
+      return false;
+    }
+  }
+
+  async navigate(tab: PaneTab, path: string) {
+    this.editingAddress = false;
+    const ok = await this.loadTab(tab, path, { history: "push" });
+    if (ok) {
+      this.syncWatchers();
+      this.updateDiskSpace();
+    }
+  }
+
+  async reloadTab(tab: PaneTab) {
+    await this.loadTab(tab, tab.path, {
+      history: "none",
+      silent: true,
+      keepSelection: true,
+    });
+  }
+
+  async refreshTab(tab: PaneTab) {
+    await this.reloadTab(tab);
+    this.updateDiskSpace();
+  }
+
+  async goHistory(tab: PaneTab, delta: number) {
+    const nextIndex = tab.historyIndex + delta;
+    if (nextIndex < 0 || nextIndex >= tab.history.length) return;
+    const target = tab.history[nextIndex];
+    const prevIndex = tab.historyIndex;
+    tab.historyIndex = nextIndex;
+    const ok = await this.loadTab(tab, target, { history: "none" });
+    if (!ok) {
+      tab.historyIndex = prevIndex;
+      return;
+    }
+    this.syncWatchers();
+    this.updateDiskSpace();
+  }
+
+  goUp(tab: PaneTab) {
+    const parent = tab.listing?.parent;
+    if (parent) void this.navigate(tab, parent);
+  }
+
+  submitAddress() {
+    const tab = this.getActiveTab();
+    const draft = this.addressDraft.trim();
+    this.editingAddress = false;
+    if (tab && draft && draft !== tab.path) {
+      void this.navigate(tab, draft);
+    } else if (tab) {
+      this.addressDraft = tab.address;
+    }
+  }
+
+  startEditAddress() {
+    const tab = this.getActiveTab();
+    if (!tab) return;
+    this.addressDraft = tab.address;
+    this.editingAddress = true;
+  }
+
+  // ---------- 顯示與排序 ----------
+  getDisplayEntries(tab: PaneTab): DirEntryInfo[] {
+    if (tab.search) return tab.search.results;
+    return this.getEntries(tab);
+  }
+
+  getEntries(tab: PaneTab): DirEntryInfo[] {
+    let entries = tab.listing?.entries ?? [];
+    if (!this.showHidden) entries = entries.filter((entry) => !entry.isHidden);
+    const query = tab.filter.trim().toLowerCase();
+    if (query) {
+      entries = entries.filter((entry) => entry.name.toLowerCase().includes(query));
+    }
+    return sortEntries(entries, tab.sortKey, tab.sortDir, this.locale);
+  }
+
+  toggleSort(tab: PaneTab, key: SortKey) {
+    if (tab.sortKey === key) {
+      tab.sortDir = (tab.sortDir === "asc" ? "desc" : "asc") as SortDir;
+    } else {
+      tab.sortKey = key;
+      tab.sortDir = key === "modified" || key === "size" ? "desc" : "asc";
+    }
+  }
+
+  setFilter(tab: PaneTab, value: string) {
+    tab.filter = value;
+  }
+
+  // ---------- 選取 ----------
+  activatePane(paneId: string) {
+    if (this.activePaneId !== paneId) {
+      this.activePaneId = paneId;
+      this.updateDiskSpace();
+    }
+  }
+
+  selectEntry(
+    paneId: string,
+    tab: PaneTab,
+    entry: DirEntryInfo,
+    ev?: { ctrlKey?: boolean; metaKey?: boolean; shiftKey?: boolean }
+  ) {
+    this.activatePane(paneId);
+    const multi = Boolean(ev?.ctrlKey || ev?.metaKey);
+    const range = Boolean(ev?.shiftKey);
+    const entries = this.getDisplayEntries(tab);
+
+    if (range && tab.anchorPath) {
+      const anchorIndex = entries.findIndex((item) => item.path === tab.anchorPath);
+      const targetIndex = entries.findIndex((item) => item.path === entry.path);
+      if (anchorIndex !== -1 && targetIndex !== -1) {
+        const [low, high] = anchorIndex < targetIndex ? [anchorIndex, targetIndex] : [targetIndex, anchorIndex];
+        tab.selection = entries.slice(low, high + 1).map((item) => item.path);
+        tab.focusPath = entry.path;
+        return;
+      }
+    }
+
+    if (multi) {
+      const set = new Set(tab.selection);
+      if (set.has(entry.path)) {
+        set.delete(entry.path);
+        if (tab.focusPath === entry.path) {
+          tab.focusPath = [...set][0] ?? entry.path;
+        }
+      } else {
+        set.add(entry.path);
+        tab.focusPath = entry.path;
+      }
+      tab.selection = [...set];
+      tab.anchorPath = entry.path;
+      return;
+    }
+
+    tab.selection = [entry.path];
+    tab.focusPath = entry.path;
+    tab.anchorPath = entry.path;
+  }
+
+  clearSelection(paneId: string, tab: PaneTab) {
+    this.activatePane(paneId);
+    tab.selection = [];
+    tab.focusPath = null;
+    tab.anchorPath = null;
+  }
+
+  selectAll(paneId?: string) {
+    const pane = this.getPane(paneId ?? this.activePaneId);
+    const tab = this.getActiveTabByPane(pane);
+    if (!tab) return;
+    const entries = this.getDisplayEntries(tab);
+    tab.selection = entries.map((entry) => entry.path);
+    tab.focusPath = tab.focusPath ?? entries[0]?.path ?? null;
+    tab.anchorPath = tab.anchorPath ?? entries[0]?.path ?? null;
+  }
+
+  async moveFocus(paneId: string, tab: PaneTab, delta: number) {
+    const entries = this.getDisplayEntries(tab);
+    if (entries.length === 0) return;
+    this.activatePane(paneId);
+    let index = entries.findIndex((entry) => entry.path === tab.focusPath);
+    if (index === -1) index = delta > 0 ? 0 : entries.length - 1;
+    else index = Math.max(0, Math.min(entries.length - 1, index + delta));
+    const entry = entries[index];
+    tab.selection = [entry.path];
+    tab.focusPath = entry.path;
+    tab.anchorPath = entry.path;
+  }
+
+  focusEdge(paneId: string, tab: PaneTab, edge: "start" | "end") {
+    const entries = this.getDisplayEntries(tab);
+    if (entries.length === 0) return;
+    this.activatePane(paneId);
+    const entry = edge === "start" ? entries[0] : entries[entries.length - 1];
+    tab.selection = [entry.path];
+    tab.focusPath = entry.path;
+    tab.anchorPath = entry.path;
+  }
+
+  focusPath(paneId: string, tab: PaneTab, path: string) {
+    const entries = this.getDisplayEntries(tab);
+    if (!entries.some((entry) => entry.path === path)) return;
+    this.activatePane(paneId);
+    tab.selection = [path];
+    tab.focusPath = path;
+    tab.anchorPath = path;
+  }
+
+  getActionTargets(paneId?: string): { pane: Pane; tab: PaneTab; entries: DirEntryInfo[] } | null {
+    const pane = this.getPane(paneId ?? this.activePaneId);
+    const tab = this.getActiveTabByPane(pane);
+    if (!pane || !tab) return null;
+    const entries = this.getDisplayEntries(tab);
+    const selected = tab.selection.length > 0 ? tab.selection : tab.focusPath ? [tab.focusPath] : [];
+    const targets = selected
+      .map((p) => entries.find((entry) => entry.path === p))
+      .filter((entry): entry is DirEntryInfo => Boolean(entry));
+    return { pane, tab, entries: targets };
+  }
+
+  // ---------- 開啟與外部程式 ----------
+  async openEntry(tab: PaneTab, entry: DirEntryInfo) {
+    if (entry.isDir) {
+      await this.navigate(tab, entry.path);
+      return;
+    }
+    await this.openDefault(entry.path);
+  }
+
+  async openDefault(path: string) {
+    try {
+      await api.openDefault(path);
+    } catch (err) {
+      this.errorToast(err);
+    }
+  }
+
+  async openWith(launcherId: string, paths: string[]) {
+    if (paths.length === 0) return;
+    try {
+      await api.openWithLauncher(launcherId, paths);
+    } catch (err) {
+      this.errorToast(err);
+    }
+  }
+
+  async openInTerminal(dir: string) {
+    try {
+      await api.openInTerminal(dir);
+    } catch (err) {
+      this.errorToast(err);
+    }
+  }
+
+  async reveal(path: string) {
+    try {
+      await api.revealInFileManager(path);
+    } catch (err) {
+      this.errorToast(err);
+    }
+  }
+
+  async copyPaths(paths: string[]) {
+    try {
+      await writeText(paths.join("\n"));
+      this.toast("success", t("toast.copiedPath"));
+    } catch (err) {
+      this.errorToast(err);
+    }
+  }
+
+  setClipboard(mode: "copy" | "cut", paths: string[]) {
+    if (paths.length === 0) return;
+    this.clipboard = { mode, paths: [...paths] };
+    this.toast("info", t(mode === "copy" ? "toast.copied" : "toast.cut", { count: paths.length }));
+  }
+
+  async paste(paneId: string) {
+    const clip = this.clipboard;
+    if (!clip || clip.paths.length === 0) return;
+    const tab = this.getActiveTab(paneId);
+    if (!tab) return;
+    const result = await this.performTransfer(
+      clip.mode === "copy" ? "copy" : "move",
+      clip.paths,
+      tab.path
+    );
+    if (result && clip.mode === "cut" && result.succeeded.length > 0) {
+      this.clipboard = null;
+    }
+  }
+
+  private async refreshTabsByPaths(paths: Set<string>) {
+    const tasks: Promise<unknown>[] = [];
+    for (const pane of this.panes) {
+      for (const tab of pane.tabs) {
+        if (paths.has(tab.path)) {
+          tasks.push(this.loadTab(tab, tab.path, { history: "none", silent: true, keepSelection: true }));
+        }
+      }
+    }
+    await Promise.all(tasks);
+  }
+
+  private makeSummary(result: OpResult): string {
+    return t("op.resultSummary", {
+      succeeded: result.succeeded.length,
+      skipped: result.skipped.length,
+      failed: result.failed.length,
+    });
+  }
+
+  async performTransfer(
+    kind: "copy" | "move",
+    sources: string[],
+    destDir: string
+  ): Promise<OpResult | null> {
+    if (sources.length === 0) return null;
+    let policy: ConflictPolicy = "rename";
+    try {
+      const conflicts = await api.checkConflicts(sources, destDir);
+      if (conflicts.length > 0) {
+        const choice = await this.requestConflict(conflicts, sources, destDir, kind);
+        if (!choice) return null;
+        policy = choice;
+      }
+    } catch (err) {
+      this.errorToast(err);
+      return null;
+    }
+
+    const opId = newId("op");
+    const op: Operation = {
+      opId,
+      kind,
+      current: 0,
+      total: sources.length,
+      currentFile: "",
+      bytesDone: 0,
+      bytesTotal: 0,
+    };
+    this.operations.push(op);
+
+    try {
+      const result =
+        kind === "copy"
+          ? await api.copyFiles(opId, sources, destDir, policy)
+          : await api.moveFiles(opId, sources, destDir, policy);
+      const label = t(kind === "copy" ? "op.copy" : "op.move");
+      const message = result.cancelled
+        ? `${label}：${t("op.cancelled")}（${this.makeSummary(result)}）`
+        : `${label}：${this.makeSummary(result)}`;
+      this.toast(result.failed.length > 0 || result.cancelled ? "error" : "success", message);
+
+      const affected = new Set<string>([destDir]);
+      if (kind === "move") {
+        for (const source of sources) affected.add(dirname(source));
+      }
+      await this.refreshTabsByPaths(affected);
+      this.updateDiskSpace();
+      return result;
+    } catch (err) {
+      this.errorToast(err);
+      return null;
+    } finally {
+      setTimeout(() => {
+        this.operations = this.operations.filter((item) => item.opId !== opId);
+      }, 1500);
+    }
+  }
+
+  async cancelOperation(opId: string) {
+    try {
+      await api.cancelOperation(opId);
+    } catch {
+      // ignore
+    }
+  }
+
+  async deleteEntries(tab: PaneTab, paths: string[], permanent: boolean) {
+    if (paths.length === 0) return;
+    const ok = await this.confirm({
+      title: t(permanent ? "dialog.deletePermanentTitle" : "dialog.deleteTitle"),
+      message: t(permanent ? "dialog.deletePermanentMessage" : "dialog.deleteMessage", {
+        count: paths.length,
+      }),
+      confirmLabel: t(permanent ? "dialog.deletePermanentConfirm" : "dialog.deleteConfirm"),
+      danger: true,
+    });
+    if (!ok) return;
+
+    const opId = newId("op");
+    const op: Operation = {
+      opId,
+      kind: "delete",
+      current: 0,
+      total: paths.length,
+      currentFile: "",
+      bytesDone: 0,
+      bytesTotal: 0,
+    };
+    this.operations.push(op);
+    try {
+      const result = permanent ? await api.deletePermanent(paths) : await api.deleteToTrash(paths);
+      if (result.failed.length > 0) {
+        this.toast("error", `${t("op.delete")}：${this.makeSummary(result)}`);
+      } else {
+        this.toast("success", `${t("op.delete")}：${this.makeSummary(result)}`);
+      }
+      const affected = new Set<string>([tab.path]);
+      for (const p of paths) affected.add(dirname(p));
+      await this.refreshTabsByPaths(affected);
+      this.updateDiskSpace();
+    } catch (err) {
+      this.errorToast(err);
+    } finally {
+      setTimeout(() => {
+        this.operations = this.operations.filter((item) => item.opId !== opId);
+      }, 1000);
+    }
+  }
+
+  async newFolder(paneId: string) {
+    const tab = this.getActiveTab(paneId);
+    if (!tab) return;
+    const name = await this.prompt({
+      title: t("dialog.newFolderTitle"),
+      initial: "",
+      placeholder: t("dialog.namePlaceholder"),
+      confirmLabel: t("common.ok"),
+    });
+    if (!name || !name.trim()) return;
+    const trimmed = name.trim();
+    try {
+      const created = await api.mkdir(tab.path, trimmed);
+      this.toast("success", t("toast.created", { name: trimmed }));
+      await this.reloadTab(tab);
+      if (tab.listing?.entries.some((entry) => entry.path === created)) {
+        tab.selection = [created];
+        tab.focusPath = created;
+        tab.anchorPath = created;
+      }
+    } catch (err) {
+      this.errorToast(err);
+    }
+  }
+
+  async renameEntry(tab: PaneTab, entry: DirEntryInfo) {
+    const name = await this.prompt({
+      title: t("dialog.renameTitle"),
+      initial: entry.name,
+      placeholder: t("dialog.namePlaceholder"),
+      confirmLabel: t("common.ok"),
+    });
+    if (!name || !name.trim() || name.trim() === entry.name) return;
+    const trimmed = name.trim();
+    try {
+      const renamed = await api.rename(entry.path, trimmed);
+      this.toast("success", t("toast.renamed", { name: trimmed }));
+      await this.reloadTab(tab);
+      if (tab.listing?.entries.some((item) => item.path === renamed)) {
+        tab.selection = [renamed];
+        tab.focusPath = renamed;
+        tab.anchorPath = renamed;
+      }
+    } catch (err) {
+      this.errorToast(err);
+    }
+  }
+
+  // ---------- 分頁與版面 ----------
+  async newTab(paneId: string, path?: string, activate = true) {
+    const pane = this.getPane(paneId);
+    if (!pane) return;
+    const basePath = path ?? this.getActiveTab(paneId)?.path ?? this.systemDirs?.home ?? "/";
+    const tab = this.createTab(basePath);
+    pane.tabs.push(tab);
+    if (activate) {
+      pane.activeTabId = tab.id;
+      this.activatePane(paneId);
+    }
+    await this.loadTab(tab, basePath, { history: "initial" });
+    this.syncWatchers();
+    this.saveSoon();
+  }
+
+  closeTab(paneId: string, tabId: string) {
+    const pane = this.getPane(paneId);
+    if (!pane || pane.tabs.length <= 1) return;
+    const index = pane.tabs.findIndex((tab) => tab.id === tabId);
+    if (index === -1) return;
+    const closing = pane.tabs[index];
+    if (closing.search?.running) {
+      void api.cancelSearch(closing.search.id).catch(() => {});
+    }
+    pane.tabs.splice(index, 1);
+    if (pane.activeTabId === tabId) {
+      pane.activeTabId = pane.tabs[Math.min(index, pane.tabs.length - 1)].id;
+    }
+    this.syncWatchers();
+    this.saveSoon();
+  }
+
+  async setActiveTab(paneId: string, tabId: string) {
+    const pane = this.getPane(paneId);
+    if (!pane) return;
+    pane.activeTabId = tabId;
+    this.activatePane(paneId);
+    const tab = this.getActiveTabByPane(pane);
+    if (tab && !tab.listing && !tab.loading) {
+      await this.loadTab(tab, tab.path, { history: "initial" });
+    }
+    this.syncWatchers();
+    this.saveSoon();
+  }
+
+  cycleTab(paneId: string, delta: number) {
+    const pane = this.getPane(paneId);
+    if (!pane || pane.tabs.length < 2) return;
+    const index = pane.tabs.findIndex((tab) => tab.id === pane.activeTabId);
+    const next = (index + delta + pane.tabs.length) % pane.tabs.length;
+    void this.setActiveTab(paneId, pane.tabs[next].id);
+  }
+
+  async setLayout(layout: LayoutPreset) {
+    if (this.layout === layout) return;
+    this.layout = layout;
+    await Promise.all(this.visiblePanes().map((pane) => this.ensurePaneLoaded(pane)));
+    this.syncWatchers();
+    this.saveSoon();
+  }
+
+  toggleShowHidden() {
+    this.showHidden = !this.showHidden;
+    this.saveSoon();
+  }
+
+  toggleSidebar() {
+    this.sidebarOpen = !this.sidebarOpen;
+    this.saveSoon();
+  }
+
+  // ---------- 搜尋 ----------
+  async startSearch(tab: PaneTab, query: string) {
+    const q = query.trim();
+    if (tab.search?.running) {
+      await api.cancelSearch(tab.search.id).catch(() => {});
+    }
+    if (!q) {
+      tab.search = null;
+      return;
+    }
+    const searchId = newId("search");
+    tab.search = {
+      id: searchId,
+      root: tab.path,
+      query: q,
+      results: [],
+      running: true,
+      total: 0,
+      cancelled: false,
+      done: false,
+      error: null,
+    };
+    try {
+      await api.searchFiles(searchId, tab.path, q, {
+        includeHidden: this.showHidden,
+        caseSensitive: false,
+        maxResults: 3000,
+      });
+    } catch (err) {
+      tab.search = null;
+      this.errorToast(err);
+    }
+  }
+
+  async stopSearch(tab: PaneTab) {
+    if (tab.search?.running) {
+      await api.cancelSearch(tab.search.id).catch(() => {});
+    }
+  }
+
+  async clearSearch(tab: PaneTab) {
+    if (tab.search?.running) {
+      void api.cancelSearch(tab.search.id).catch(() => {});
+    }
+    tab.search = null;
+  }
+
+  // ---------- 啟動器與網路位置 ----------
+  async refreshLaunchers() {
+    this.launchers = await api.listLaunchers().catch(() => []);
+  }
+
+  async saveLauncher(input: LauncherInput) {
+    try {
+      await api.saveLauncher(input);
+      await this.refreshLaunchers();
+      this.toast("success", t("toast.launcherSaved"));
+      return true;
+    } catch (err) {
+      this.errorToast(err);
+      return false;
+    }
+  }
+
+  async deleteLauncher(id: string) {
+    try {
+      await api.deleteLauncher(id);
+      await this.refreshLaunchers();
+      this.toast("success", t("toast.launcherDeleted"));
+      return true;
+    } catch (err) {
+      this.errorToast(err);
+      return false;
+    }
+  }
+
+  async refreshNetworkLocations() {
+    this.networkLocations = await api.listNetworkLocations().catch(() => []);
+  }
+
+  async saveNetworkLocation(input: NetworkLocationInput) {
+    try {
+      await api.saveNetworkLocation(input);
+      await this.refreshNetworkLocations();
+      return true;
+    } catch (err) {
+      this.errorToast(err);
+      return false;
+    }
+  }
+
+  async deleteNetworkLocation(id: string) {
+    const mounted = this.mountedNetworks[id];
+    if (mounted) {
+      const loc = this.networkLocations.find((item) => item.id === id);
+      if (loc) {
+        await api.unmountNetworkLocation(loc, mounted).catch(() => {});
+      }
+      const next = { ...this.mountedNetworks };
+      delete next[id];
+      this.mountedNetworks = next;
+    }
+    try {
+      await api.deleteNetworkLocation(id);
+      await this.refreshNetworkLocations();
+      return true;
+    } catch (err) {
+      this.errorToast(err);
+      return false;
+    }
+  }
+
+  async mountNetwork(location: NetworkLocation, navigate = true) {
+    try {
+      const mountPath = await api.mountNetworkLocation(location);
+      this.mountedNetworks = { ...this.mountedNetworks, [location.id]: mountPath };
+      this.toast("success", t("toast.mounted", { name: location.name }));
+      if (navigate) {
+        const tab = this.getActiveTab();
+        if (tab) await this.navigate(tab, mountPath);
+      }
+      return mountPath;
+    } catch (err) {
+      this.errorToast(err);
+      return null;
+    }
+  }
+
+  async unmountNetwork(location: NetworkLocation) {
+    const mountPath = this.mountedNetworks[location.id];
+    if (!mountPath) return;
+    try {
+      await api.unmountNetworkLocation(location, mountPath);
+      const next = { ...this.mountedNetworks };
+      delete next[location.id];
+      this.mountedNetworks = next;
+      this.toast("info", t("toast.unmounted", { name: location.name }));
+    } catch (err) {
+      this.errorToast(err);
+    }
+  }
+
+  async openNetworkLocation(location: NetworkLocation) {
+    const mountPath = this.mountedNetworks[location.id];
+    const tab = this.getActiveTab();
+    if (mountPath && tab) {
+      await this.navigate(tab, mountPath);
+      return;
+    }
+    await this.mountNetwork(location, true);
+  }
+
+  // ---------- 右鍵選單 ----------
+  showContextMenu(event: MouseEvent, items: MenuItem[]) {
+    const menuWidth = 240;
+    const estimatedHeight = Math.min(480, items.length * 34 + 16);
+    const x = Math.max(4, Math.min(event.clientX, window.innerWidth - menuWidth - 4));
+    const y = Math.max(4, Math.min(event.clientY, window.innerHeight - estimatedHeight - 4));
+    this.contextMenu = { x, y, items };
+  }
+
+  closeContextMenu() {
+    this.contextMenu = null;
+  }
+
+  private buildOpenWithItems(paths: string[], isDir: boolean): MenuItem[] {
+    const items: MenuItem[] = [];
+    for (const launcher of this.launchers) {
+      if (!launcher.available || launcher.kind === "terminal") continue;
+      items.push({
+        label: launcher.name,
+        icon: launcher.icon ?? "code",
+        action: () => void this.openWith(launcher.id, paths),
+      });
+    }
+    if (items.length > 0) items.push({ type: "separator" });
+    if (isDir) {
+      // 目錄常用：在終端機開啟
+      items.push({
+        label: t("context.openInTerminal"),
+        icon: "terminal",
+        action: () => void this.openInTerminal(paths[0]),
+      });
+    }
+    items.push({
+      label: t("context.manageLaunchers"),
+      icon: "settings",
+      action: () => {
+        this.dialog = { type: "launchers" };
+      },
+    });
+    return items;
+  }
+
+  openEntryContextMenu(event: MouseEvent, paneId: string, tab: PaneTab, entry: DirEntryInfo) {
+    event.preventDefault();
+    event.stopPropagation();
+    this.activatePane(paneId);
+    if (!tab.selection.includes(entry.path)) {
+      this.selectEntry(paneId, tab, entry);
+    }
+    const entries = this.getDisplayEntries(tab);
+    const selectedPaths = tab.selection.length > 0 ? tab.selection : [entry.path];
+    const targets = selectedPaths
+      .map((p) => entries.find((item) => item.path === p))
+      .filter((item): item is DirEntryInfo => Boolean(item));
+    const primary = targets[0] ?? entry;
+    const mod = modKeyLabel();
+
+    const items: MenuItem[] = [];
+    if (targets.length === 1 && primary.isDir) {
+      items.push({
+        label: t("context.open"),
+        icon: "folder",
+        action: () => void this.openEntry(tab, primary),
+      });
+      items.push({
+        label: t("context.openInTerminal"),
+        icon: "terminal",
+        action: () => void this.openInTerminal(primary.path),
+      });
+    } else {
+      items.push({
+        label: t("context.open"),
+        icon: "file",
+        action: () => {
+          for (const target of targets.length > 0 ? targets : [entry]) {
+            void this.openEntry(tab, target);
+          }
+        },
+      });
+    }
+    items.push({
+      type: "submenu",
+      label: t("context.openWith"),
+      icon: "external",
+      items: this.buildOpenWithItems(
+        targets.map((target) => target.path),
+        primary.isDir
+      ),
+    });
+    items.push({
+      label: t("context.revealInFileManager"),
+      icon: "folder-open",
+      action: () => void this.reveal(primary.path),
+    });
+    items.push({ type: "separator" });
+
+    if (targets.length === 1 && !primary.isDir) {
+      items.push({
+        label: t("context.preview"),
+        icon: "eye",
+        shortcut: "Space",
+        action: () => {
+          this.dialog = { type: "preview", path: primary.path, name: primary.name };
+        },
+      });
+    }
+    items.push({
+      label: t("context.copy"),
+      icon: "copy",
+      shortcut: `${mod}C`,
+      action: () => this.setClipboard("copy", selectedPaths),
+    });
+    items.push({
+      label: t("context.cut"),
+      icon: "cut",
+      shortcut: `${mod}X`,
+      action: () => this.setClipboard("cut", selectedPaths),
+    });
+    items.push({
+      label: t("context.copyPath"),
+      icon: "clipboard",
+      action: () => void this.copyPaths(selectedPaths),
+    });
+    if (targets.length === 1) {
+      items.push({
+        label: t("context.rename"),
+        icon: "edit",
+        shortcut: "F2",
+        action: () => void this.renameEntry(tab, primary),
+      });
+    }
+    items.push({ type: "separator" });
+    items.push({
+      label: t("context.delete"),
+      icon: "trash",
+      danger: true,
+      shortcut: "Delete",
+      action: () => void this.deleteEntries(tab, selectedPaths, false),
+    });
+    items.push({
+      label: t("context.deletePermanent"),
+      icon: "trash",
+      danger: true,
+      shortcut: "Shift+Delete",
+      action: () => void this.deleteEntries(tab, selectedPaths, true),
+    });
+    items.push({ type: "separator" });
+    items.push({
+      label: t("context.properties"),
+      icon: "info",
+      action: () => {
+        this.dialog = { type: "properties", path: primary.path };
+      },
+    });
+    this.showContextMenu(event, items);
+  }
+
+  openBlankContextMenu(event: MouseEvent, paneId: string, tab: PaneTab) {
+    event.preventDefault();
+    event.stopPropagation();
+    this.activatePane(paneId);
+    const mod = modKeyLabel();
+    const items: MenuItem[] = [
+      {
+        label: t("context.newFolder"),
+        icon: "folder-plus",
+        action: () => void this.newFolder(paneId),
+      },
+      {
+        label: t("context.paste"),
+        icon: "clipboard",
+        shortcut: `${mod}V`,
+        disabled: !this.clipboard || this.clipboard.paths.length === 0,
+        action: () => void this.paste(paneId),
+      },
+      { type: "separator" },
+      {
+        label: t("context.newTabHere"),
+        icon: "plus",
+        action: () => void this.newTab(paneId, tab.path),
+      },
+      {
+        label: t("context.openInTerminal"),
+        icon: "terminal",
+        action: () => void this.openInTerminal(tab.path),
+      },
+      {
+        label: t("context.revealInFileManager"),
+        icon: "folder-open",
+        action: () => void this.reveal(tab.path),
+      },
+      {
+        label: t("context.refresh"),
+        icon: "refresh",
+        shortcut: "F5",
+        action: () => void this.refreshTab(tab),
+      },
+      {
+        label: t("context.selectAll"),
+        icon: "check-square",
+        shortcut: `${mod}A`,
+        action: () => this.selectAll(paneId),
+      },
+      { type: "separator" },
+      {
+        label: t("context.manageLaunchers"),
+        icon: "settings",
+        action: () => {
+          this.dialog = { type: "launchers" };
+        },
+      },
+    ];
+    this.showContextMenu(event, items);
+  }
+
+  // ---------- 對話框 ----------
+  closeDialog() {
+    if (!this.dialog) return;
+    const type = this.dialog.type;
+    this.dialog = null;
+    if (type === "confirm") this.confirmResolver?.(false);
+    if (type === "prompt") this.promptResolver?.(null);
+    if (type === "conflict") this.conflictResolver?.(null);
+    this.confirmResolver = null;
+    this.promptResolver = null;
+    this.conflictResolver = null;
+  }
+
+  confirm(opts: { title: string; message: string; confirmLabel?: string; danger?: boolean }) {
+    return new Promise<boolean>((resolve) => {
+      this.confirmResolver = resolve;
+      this.dialog = { type: "confirm", ...opts };
+    });
+  }
+
+  resolveConfirm(value: boolean) {
+    const resolver = this.confirmResolver;
+    this.confirmResolver = null;
+    this.dialog = null;
+    resolver?.(value);
+  }
+
+  prompt(opts: { title: string; initial: string; placeholder?: string; confirmLabel?: string }) {
+    return new Promise<string | null>((resolve) => {
+      this.promptResolver = resolve;
+      this.dialog = { type: "prompt", ...opts };
+    });
+  }
+
+  resolvePrompt(value: string | null) {
+    const resolver = this.promptResolver;
+    this.promptResolver = null;
+    this.dialog = null;
+    resolver?.(value);
+  }
+
+  requestConflict(
+    conflicts: ConflictInfo[],
+    sources: string[],
+    destDir: string,
+    kind: "copy" | "move"
+  ) {
+    return new Promise<ConflictPolicy | null>((resolve) => {
+      this.conflictResolver = resolve;
+      this.dialog = { type: "conflict", conflicts, sources, destDir, kind };
+    });
+  }
+
+  resolveConflict(policy: ConflictPolicy | null) {
+    const resolver = this.conflictResolver;
+    this.conflictResolver = null;
+    this.dialog = null;
+    resolver?.(policy);
+  }
+
+  openProperties(path: string) {
+    this.dialog = { type: "properties", path };
+  }
+
+  // ---------- 提示訊息 ----------
+  toast(kind: Toast["kind"], message: string, timeout = 4500) {
+    const id = newId("toast");
+    this.toasts.push({ id, kind, message });
+    setTimeout(() => this.dismissToast(id), timeout);
+  }
+
+  dismissToast(id: string) {
+    this.toasts = this.toasts.filter((item) => item.id !== id);
+  }
+
+  errorToast(err: unknown) {
+    const appErr = toAppError(err);
+    const message = translateError(appErr, (key, options) => t(key, options?.values));
+    this.toast("error", message, 6000);
+  }
+
+  // ---------- 語言與設定 ----------
+  async changeLocale(localeId: string, persist = true) {
+    try {
+      await ensureLocaleLoaded(localeId);
+      await locale.set(localeId);
+      this.locale = localeId;
+      if (persist) this.saveSoon();
+    } catch {
+      // keep current locale
+    }
+  }
+
+  saveSoon() {
+    if (!this.ready) return;
+    if (this.saveTimer) clearTimeout(this.saveTimer);
+    this.saveTimer = setTimeout(() => void this.saveNow(), 400);
+  }
+
+  async saveNow() {
+    if (!this.ready) return;
+    const settings: Record<string, unknown> = {
+      locale: this.locale,
+      layout: this.layout,
+      showHidden: this.showHidden,
+      sidebarOpen: this.sidebarOpen,
+      panePaths: this.panes.map((pane) => this.getActiveTabByPane(pane)?.path ?? ""),
+    };
+    try {
+      await api.saveSettings(settings);
+    } catch {
+      // ignore persistence errors
+    }
+  }
+
+  // ---------- 監控與磁碟空間 ----------
+  syncWatchers() {
+    const desired = new Set<string>();
+    if (this.ready) {
+      for (const pane of this.visiblePanes()) {
+        const tab = this.getActiveTabByPane(pane);
+        if (tab?.path && tab.listing) desired.add(tab.path);
+      }
+    }
+    for (const path of [...this.watchedPaths]) {
+      if (!desired.has(path)) {
+        this.watchedPaths.delete(path);
+        void api.unwatchDir(path).catch(() => {});
+      }
+    }
+    for (const path of desired) {
+      if (!this.watchedPaths.has(path)) {
+        this.watchedPaths.add(path);
+        api.watchDir(path).catch(() => {
+          this.watchedPaths.delete(path);
+        });
+      }
+    }
+  }
+
+  private onDirChanged(path: string) {
+    const existing = this.refreshTimers.get(path);
+    if (existing) clearTimeout(existing);
+    const timer = setTimeout(async () => {
+      this.refreshTimers.delete(path);
+      const tasks: Promise<unknown>[] = [];
+      for (const pane of this.panes) {
+        for (const tab of pane.tabs) {
+          if (tab.path === path && tab.listing) {
+            tasks.push(
+              this.loadTab(tab, tab.path, { history: "none", silent: true, keepSelection: true })
+            );
+          }
+        }
+      }
+      await Promise.all(tasks);
+    }, 180);
+    this.refreshTimers.set(path, timer);
+  }
+
+  updateDiskSpace() {
+    if (this.diskTimer) clearTimeout(this.diskTimer);
+    this.diskTimer = setTimeout(async () => {
+      const tab = this.getActiveTab();
+      if (!tab?.path) return;
+      try {
+        this.diskSpace = await api.diskSpace(tab.path);
+      } catch {
+        this.diskSpace = null;
+      }
+    }, 220);
+  }
+
+  // ---------- 其他 ----------
+  onTabChanged() {
+    this.syncWatchers();
+    this.saveSoon();
+    this.updateDiskSpace();
+  }
+
+  setEditingAddress(value: boolean) {
+    this.editingAddress = value;
+  }
+
+  dispose() {
+    for (const unlisten of this.unlisteners) unlisten();
+    this.unlisteners = [];
+  }
+}
+
+export const app = new AppState();
+
+export function titleForTab(tab: PaneTab): string {
+  if (tab.search) return `${t("toolbar.searchBanner", { root: basename(tab.search.root), query: tab.search.query })}`;
+  const name = basename(tab.path);
+  return name || tab.path || t("app.name");
+}
+
+export function entryName(path: string): string {
+  return basename(path);
+}
+
+export function failureText(failure: Failure): string {
+  return translateError({ code: failure.code, message: failure.message }, (key, options) => t(key, options?.values));
+}
+
+export type { AppError, FileInfo };

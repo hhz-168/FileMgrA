@@ -1,0 +1,130 @@
+use crate::error::{AppError, AppResult};
+use crate::models::{DiskSpace, DriveInfo, FileInfo, SystemDirs};
+use crate::util::{is_hidden, to_ms};
+use std::path::{Path, PathBuf};
+use sysinfo::Disks;
+use tauri::{AppHandle, Manager};
+
+#[tauri::command]
+pub fn home_dir(app: AppHandle) -> AppResult<String> {
+    app.path()
+        .home_dir()
+        .map(|path| path.to_string_lossy().into_owned())
+        .map_err(|err| AppError::new("NO_HOME", err.to_string()))
+}
+
+#[tauri::command]
+pub fn get_system_dirs(app: AppHandle) -> AppResult<SystemDirs> {
+    let path = app.path();
+    Ok(SystemDirs {
+        home: path
+            .home_dir()
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+        desktop: path.desktop_dir().ok().map(|p| p.to_string_lossy().into_owned()),
+        documents: path.document_dir().ok().map(|p| p.to_string_lossy().into_owned()),
+        downloads: path.download_dir().ok().map(|p| p.to_string_lossy().into_owned()),
+        pictures: path.picture_dir().ok().map(|p| p.to_string_lossy().into_owned()),
+        music: path.audio_dir().ok().map(|p| p.to_string_lossy().into_owned()),
+        videos: path.video_dir().ok().map(|p| p.to_string_lossy().into_owned()),
+    })
+}
+
+#[tauri::command]
+pub fn list_drives() -> Vec<DriveInfo> {
+    let Ok(disks) = Disks::new_with_refreshed_list() else {
+        return Vec::new();
+    };
+    let mut drives: Vec<DriveInfo> = disks
+        .iter()
+        .map(|disk| DriveInfo {
+            name: disk.name().to_string_lossy().into_owned(),
+            path: disk.mount_point().to_string_lossy().into_owned(),
+            file_system: disk.file_system().to_string_lossy().into_owned(),
+            total_space: disk.total_space(),
+            available_space: disk.available_space(),
+            is_removable: disk.is_removable(),
+            is_system: false,
+        })
+        .collect();
+    drives.sort_by(|a, b| a.path.cmp(&b.path));
+    drives
+}
+
+fn find_disk(path: &Path) -> Option<DiskSpace> {
+    let target = std::fs::canonicalize(path).unwrap_or_else(|_| PathBuf::from(path));
+    let disks = Disks::new_with_refreshed_list().ok()?;
+    disks
+        .iter()
+        .filter(|disk| target.starts_with(disk.mount_point()))
+        .max_by_key(|disk| disk.mount_point().as_os_str().len())
+        .map(|disk| DiskSpace {
+            total: disk.total_space(),
+            available: disk.available_space(),
+            mount_point: disk.mount_point().to_string_lossy().into_owned(),
+        })
+}
+
+#[tauri::command]
+pub fn disk_space(path: String) -> AppResult<DiskSpace> {
+    find_disk(Path::new(&path)).ok_or_else(|| AppError::new("NO_DISK", "no disk found for path"))
+}
+
+#[tauri::command]
+pub async fn get_file_info(path: String) -> AppResult<FileInfo> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let p = PathBuf::from(&path);
+        let link_meta = std::fs::symlink_metadata(&p).map_err(|err| AppError::from_io(&err, Some(&p)))?;
+        let is_symlink = link_meta.file_type().is_symlink();
+        let link_target = if is_symlink {
+            std::fs::read_link(&p)
+                .ok()
+                .map(|t| t.to_string_lossy().into_owned())
+        } else {
+            None
+        };
+        let meta = if is_symlink {
+            std::fs::metadata(&p).unwrap_or_else(|_| link_meta.clone())
+        } else {
+            link_meta.clone()
+        };
+        let name = p
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| path.clone());
+        let is_dir = meta.is_dir();
+        let extension = if is_dir {
+            None
+        } else {
+            p.extension().map(|e| e.to_string_lossy().to_lowercase())
+        };
+        let mode = {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                Some(format!("{:o}", meta.permissions().mode() & 0o7777))
+            }
+            #[cfg(not(unix))]
+            {
+                None
+            }
+        };
+        Ok(FileInfo {
+            is_hidden: is_hidden(&name, &meta),
+            name,
+            path: p.to_string_lossy().into_owned(),
+            is_dir,
+            is_symlink,
+            size: if is_dir { 0 } else { meta.len() },
+            created: to_ms(meta.created()),
+            modified: to_ms(meta.modified()),
+            accessed: to_ms(meta.accessed()),
+            readonly: meta.permissions().readonly(),
+            extension,
+            mode,
+            link_target,
+        })
+    })
+    .await
+    .map_err(|err| AppError::new("TASK_ERROR", err.to_string()))?
+}

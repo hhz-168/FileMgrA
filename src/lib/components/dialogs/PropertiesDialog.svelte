@@ -1,0 +1,101 @@
+<script lang="ts">
+  import { t } from "svelte-i18n";
+  import { api, toAppError } from "$lib/api";
+  import { translateError } from "$lib/i18n";
+  import { app } from "$lib/state/app.svelte";
+  import type { AppError, FileInfo } from "$lib/types";
+  import { formatDate, formatSize } from "$lib/utils";
+  import Modal from "../Modal.svelte";
+
+  let { path }: { path: string } = $props();
+
+  let info = $state<FileInfo | null>(null);
+  let error = $state<AppError | null>(null);
+  let loading = $state(true);
+
+  $effect(() => {
+    const target = path;
+    loading = true;
+    error = null;
+    api
+      .getFileInfo(target)
+      .then((result) => {
+        info = result;
+        loading = false;
+      })
+      .catch((err) => {
+        error = toAppError(err);
+        loading = false;
+      });
+  });
+
+  const typeText = $derived.by(() => {
+    if (!info) return "";
+    if (info.isDir) return $t("list.folder");
+    return info.extension ? `${$t("list.file")} (${info.extension.toUpperCase()})` : $t("list.file");
+  });
+</script>
+
+<Modal title={$t("dialog.propertiesTitle")} onClose={() => app.closeDialog()} width="520px">
+  {#if loading}
+    <div class="loading-row"><span class="spinner"></span> {$t("common.loading")}</div>
+  {:else if error}
+    <p class="dialog-message error-text">{translateError(error, $t)}</p>
+  {:else if info}
+    <dl class="info-grid">
+      <dt>{$t("dialog.propName")}</dt>
+      <dd>{info.name}</dd>
+      <dt>{$t("dialog.propPath")}</dt>
+      <dd>{info.path}</dd>
+      <dt>{$t("dialog.propType")}</dt>
+      <dd>{typeText}</dd>
+      {#if !info.isDir}
+        <dt>{$t("dialog.propSize")}</dt>
+        <dd>{formatSize(info.size)}（{info.size.toLocaleString()} bytes）</dd>
+      {/if}
+      {#if info.created != null}
+        <dt>{$t("dialog.propCreated")}</dt>
+        <dd>{formatDate(info.created, app.locale)}</dd>
+      {/if}
+      {#if info.modified != null}
+        <dt>{$t("dialog.propModified")}</dt>
+        <dd>{formatDate(info.modified, app.locale)}</dd>
+      {/if}
+      {#if info.accessed != null}
+        <dt>{$t("dialog.propAccessed")}</dt>
+        <dd>{formatDate(info.accessed, app.locale)}</dd>
+      {/if}
+      <dt>{$t("dialog.propReadonly")}</dt>
+      <dd>{info.readonly ? $t("dialog.valueYes") : $t("dialog.valueNo")}</dd>
+      <dt>{$t("dialog.propHidden")}</dt>
+      <dd>{info.isHidden ? $t("dialog.valueYes") : $t("dialog.valueNo")}</dd>
+      {#if info.mode}
+        <dt>{$t("dialog.propPermissions")}</dt>
+        <dd>{info.mode}</dd>
+      {/if}
+      {#if info.isSymlink}
+        <dt>{$t("list.symlink")}</dt>
+        <dd>{info.linkTarget ?? "—"}</dd>
+      {/if}
+    </dl>
+  {/if}
+  <div class="dialog-actions">
+    <button type="button" class="btn" onclick={() => app.closeDialog()}>
+      {$t("common.close")}
+    </button>
+  </div>
+</Modal>
+
+<style>
+  .loading-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    color: var(--text-muted);
+    padding: 12px 0;
+  }
+
+  .error-text {
+    color: var(--danger);
+  }
+</style>

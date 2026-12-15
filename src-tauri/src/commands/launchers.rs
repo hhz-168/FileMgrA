@@ -1,0 +1,597 @@
+use crate::config::{read_json, write_json};
+use crate::error::{AppError, AppResult};
+use crate::models::{Launcher, LauncherInput};
+use serde::{Deserialize, Serialize};
+use std::env;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{SystemTime, UNIX_EPOCH};
+use tauri::AppHandle;
+use tauri_plugin_opener::OpenerExt;
+
+const LAUNCHERS_FILE: &str = "launchers.json";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StoredLauncher {
+    id: String,
+    name: String,
+    program: String,
+    #[serde(default)]
+    args: Vec<String>,
+    #[serde(default)]
+    icon: Option<String>,
+}
+
+struct Builtin {
+    id: &'static str,
+    name: &'static str,
+    kind: &'static str,
+    icon: &'static str,
+    candidates: &'static [&'static str],
+    args: &'static [&'static str],
+}
+
+const BUILTINS: &[Builtin] = &[
+    Builtin {
+        id: "vscode",
+        name: "Visual Studio Code",
+        kind: "editor",
+        icon: "code",
+        candidates: &[
+            "code",
+            "code.cmd",
+            "/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code",
+            "/Applications/Visual Studio Code.app",
+            "/Applications/Visual Studio Code - Insiders.app",
+            "/usr/share/code/bin/code",
+            "/snap/bin/code",
+            "/var/lib/flatpak/exports/bin/com.visualstudio.code",
+            "$LOCALAPPDATA/Programs/Microsoft VS Code/bin/code.cmd",
+            "$PROGRAMFILES/Microsoft VS Code/bin/code.cmd",
+        ],
+        args: &["{path}"],
+    },
+    Builtin {
+        id: "cursor",
+        name: "Cursor",
+        kind: "editor",
+        icon: "code",
+        candidates: &[
+            "cursor",
+            "cursor.cmd",
+            "/Applications/Cursor.app/Contents/Resources/app/bin/cursor",
+            "/Applications/Cursor.app",
+            "/opt/Cursor/cursor",
+            "$LOCALAPPDATA/Programs/cursor/resources/app/bin/cursor.cmd",
+            "$LOCALAPPDATA/Programs/cursor/Cursor.exe",
+        ],
+        args: &["{path}"],
+    },
+    Builtin {
+        id: "sublime",
+        name: "Sublime Text",
+        kind: "editor",
+        icon: "code",
+        candidates: &[
+            "subl",
+            "/Applications/Sublime Text.app/Contents/SharedSupport/bin/subl",
+            "/Applications/Sublime Text.app",
+            "/usr/bin/subl",
+            "/opt/sublime_text/sublime_text",
+            "$PROGRAMFILES/Sublime Text/subl.exe",
+            "$PROGRAMFILES/Sublime Text 3/subl.exe",
+        ],
+        args: &["{path}"],
+    },
+    Builtin {
+        id: "idea",
+        name: "IntelliJ IDEA",
+        kind: "editor",
+        icon: "code",
+        candidates: &[
+            "idea",
+            "/Applications/IntelliJ IDEA.app",
+            "/Applications/IntelliJ IDEA CE.app",
+            "/usr/bin/idea",
+            "/snap/bin/intellij-idea-ultimate",
+        ],
+        args: &["{path}"],
+    },
+    Builtin {
+        id: "pycharm",
+        name: "PyCharm",
+        kind: "editor",
+        icon: "code",
+        candidates: &[
+            "pycharm",
+            "/Applications/PyCharm.app",
+            "/Applications/PyCharm CE.app",
+            "/usr/bin/pycharm",
+            "/snap/bin/pycharm-professional",
+        ],
+        args: &["{path}"],
+    },
+    Builtin {
+        id: "terminal",
+        name: "Terminal",
+        kind: "terminal",
+        icon: "terminal",
+        candidates: &[],
+        args: &[],
+    },
+];
+
+fn expand_candidate(candidate: &str) -> PathBuf {
+    if let Some(rest) = candidate.strip_prefix('$') {
+        let split_index = rest.find(['/', '\\']).unwrap_or(rest.len());
+        let var_name = &rest[..split_index];
+        let tail = &rest[split_index..];
+        if let Ok(value) = env::var(var_name) {
+            let mut path = PathBuf::from(value);
+            let tail = tail.trim_start_matches(['/', '\\']);
+            if !tail.is_empty() {
+                for part in tail.split(['/', '\\']) {
+                    if !part.is_empty() {
+                        path.push(part);
+                    }
+                }
+            }
+            return path;
+        }
+    }
+    PathBuf::from(candidate)
+}
+
+fn find_in_path(program: &str) -> Option<String> {
+    if program.trim().is_empty() {
+        return None;
+    }
+    if program.contains('/') || program.contains('\\') {
+        let expanded = expand_candidate(program);
+        return if expanded.is_file() {
+            Some(program.to_string())
+        } else {
+            None
+        };
+    }
+    let path_var = env::var_os("PATH")?;
+    for dir in env::split_paths(&path_var) {
+        let candidate = dir.join(program);
+        if candidate.is_file() {
+            return Some(candidate.to_string_lossy().into_owned());
+        }
+        #[cfg(windows)]
+        {
+            if !program.contains('.') {
+                let exts =
+                    env::var("PATHEXT").unwrap_or_else(|_| ".EXE;.CMD;.BAT;.COM".to_string());
+                for ext in exts.split(';') {
+                    if ext.trim().is_empty() {
+                        continue;
+                    }
+                    let c = dir.join(format!("{}{}", program, ext.trim().to_lowercase()));
+                    if c.is_file() {
+                        return Some(c.to_string_lossy().into_owned());
+                    }
+                    let c2 = dir.join(format!("{}{}", program, ext.trim()));
+                    if c2.is_file() {
+                        return Some(c2.to_string_lossy().into_owned());
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn resolve_candidates(candidates: &[&str]) -> Option<String> {
+    for candidate in candidates {
+        let lower = candidate.to_lowercase();
+        if lower.ends_with(".app") {
+            let path = expand_candidate(candidate);
+            if path.is_dir() {
+                return Some(path.to_string_lossy().into_owned());
+            }
+            continue;
+        }
+        if candidate.starts_with('$') {
+            let path = expand_candidate(candidate);
+            if path.is_file() {
+                return Some(path.to_string_lossy().into_owned());
+            }
+            continue;
+        }
+        if candidate.contains('/') || candidate.contains('\\') {
+            let path = Path::new(candidate);
+            if path.is_file() {
+                return Some(candidate.to_string());
+            }
+            continue;
+        }
+        if let Some(found) = find_in_path(candidate) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+fn terminal_program() -> String {
+    #[cfg(target_os = "macos")]
+    {
+        "open -a Terminal".to_string()
+    }
+    #[cfg(windows)]
+    {
+        "wt".to_string()
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let mut candidates: Vec<String> = Vec::new();
+        if let Ok(term) = env::var("TERMINAL") {
+            if !term.trim().is_empty() {
+                candidates.push(term);
+            }
+        }
+        for c in [
+            "x-terminal-emulator",
+            "gnome-terminal",
+            "konsole",
+            "xfce4-terminal",
+            "kitty",
+            "alacritty",
+        ] {
+            candidates.push(c.to_string());
+        }
+        for c in candidates {
+            if find_in_path(&c).is_some() {
+                return c;
+            }
+        }
+        "x-terminal-emulator".to_string()
+    }
+}
+
+fn program_available(program: &str) -> bool {
+    let lower = program.to_lowercase();
+    if lower.ends_with(".app") {
+        return expand_candidate(program).is_dir();
+    }
+    if program.starts_with('$') {
+        return expand_candidate(program).exists();
+    }
+    find_in_path(program).is_some()
+}
+
+fn builtin_to_launcher(def: &Builtin) -> Launcher {
+    if def.kind == "terminal" {
+        return Launcher {
+            id: def.id.to_string(),
+            name: def.name.to_string(),
+            kind: def.kind.to_string(),
+            program: terminal_program(),
+            args: Vec::new(),
+            builtin: true,
+            available: true,
+            icon: Some(def.icon.to_string()),
+        };
+    }
+    let resolved = resolve_candidates(def.candidates);
+    let available = resolved.is_some();
+    Launcher {
+        id: def.id.to_string(),
+        name: def.name.to_string(),
+        kind: def.kind.to_string(),
+        program: resolved.unwrap_or_default(),
+        args: def.args.iter().map(|s| s.to_string()).collect(),
+        builtin: true,
+        available,
+        icon: Some(def.icon.to_string()),
+    }
+}
+
+fn stored_to_launcher(stored: &StoredLauncher) -> Launcher {
+    Launcher {
+        id: stored.id.clone(),
+        name: stored.name.clone(),
+        kind: "custom".to_string(),
+        program: stored.program.clone(),
+        args: stored.args.clone(),
+        builtin: false,
+        available: program_available(&stored.program),
+        icon: stored.icon.clone(),
+    }
+}
+
+fn load_custom(app: &AppHandle) -> Vec<StoredLauncher> {
+    read_json::<Vec<StoredLauncher>>(app, LAUNCHERS_FILE)
+}
+
+fn now_id() -> String {
+    let ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    format!("custom-{ms}")
+}
+
+#[tauri::command]
+pub fn list_launchers(app: AppHandle) -> Vec<Launcher> {
+    let mut list: Vec<Launcher> = BUILTINS.iter().map(builtin_to_launcher).collect();
+    for stored in load_custom(&app) {
+        list.push(stored_to_launcher(&stored));
+    }
+    list
+}
+
+#[tauri::command]
+pub fn save_launcher(app: AppHandle, launcher: LauncherInput) -> AppResult<Launcher> {
+    let name = launcher.name.trim().to_string();
+    let program = launcher.program.trim().to_string();
+    if name.is_empty() {
+        return Err(AppError::new("INVALID_NAME", "launcher name is empty"));
+    }
+    if program.is_empty() {
+        return Err(AppError::new("INVALID_INPUT", "launcher program is empty"));
+    }
+    let args: Vec<String> = launcher
+        .args
+        .into_iter()
+        .map(|a| a.trim().to_string())
+        .filter(|a| !a.is_empty())
+        .collect();
+    let mut list = load_custom(&app);
+    let saved = if let Some(id) = launcher.id.filter(|id| !id.trim().is_empty()) {
+        if let Some(existing) = list.iter_mut().find(|item| item.id == id) {
+            existing.name = name;
+            existing.program = program;
+            existing.args = args;
+            existing.icon = launcher.icon;
+            existing.clone()
+        } else {
+            let mut id = id;
+            if list.iter().any(|item| item.id == id) {
+                id = now_id();
+            }
+            let stored = StoredLauncher {
+                id,
+                name,
+                program,
+                args,
+                icon: launcher.icon,
+            };
+            list.push(stored.clone());
+            stored
+        }
+    } else {
+        let mut id = now_id();
+        while list.iter().any(|item| item.id == id) {
+            id.push('x');
+        }
+        let stored = StoredLauncher {
+            id,
+            name,
+            program,
+            args,
+            icon: launcher.icon,
+        };
+        list.push(stored.clone());
+        stored
+    };
+    write_json(&app, LAUNCHERS_FILE, &list)?;
+    Ok(stored_to_launcher(&saved))
+}
+
+#[tauri::command]
+pub fn delete_launcher(app: AppHandle, id: String) -> AppResult<()> {
+    let mut list = load_custom(&app);
+    let before = list.len();
+    list.retain(|item| item.id != id);
+    if list.len() == before {
+        return Err(AppError::new("NOT_FOUND", "launcher not found"));
+    }
+    write_json(&app, LAUNCHERS_FILE, &list)
+}
+
+fn expand_args(template: &[String], paths: &[String]) -> Vec<String> {
+    let template: Vec<String> = if template.is_empty() {
+        vec!["{path}".to_string()]
+    } else {
+        template.to_vec()
+    };
+    let mut out = Vec::new();
+    for tmpl in &template {
+        if tmpl == "{paths}" {
+            out.extend(paths.iter().cloned());
+            continue;
+        }
+        if tmpl == "{names}" {
+            for p in paths {
+                if let Some(name) = Path::new(p).file_name() {
+                    out.push(name.to_string_lossy().into_owned());
+                }
+            }
+            continue;
+        }
+        let has_placeholder =
+            tmpl.contains("{path}") || tmpl.contains("{dir}") || tmpl.contains("{name}");
+        if !has_placeholder {
+            out.push(tmpl.clone());
+            continue;
+        }
+        for p in paths {
+            let path = Path::new(p);
+            let name = path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let dir = if path.is_dir() {
+                path.to_path_buf()
+            } else {
+                path.parent().map(|x| x.to_path_buf()).unwrap_or_default()
+            };
+            out.push(
+                tmpl.replace("{path}", p)
+                    .replace("{name}", &name)
+                    .replace("{dir}", &dir.to_string_lossy()),
+            );
+        }
+    }
+    out
+}
+
+fn spawn_program(program: &str, args: &[String], cwd: Option<&Path>) -> AppResult<()> {
+    let lower = program.to_lowercase();
+    let mut cmd;
+    #[cfg(target_os = "macos")]
+    if lower.ends_with(".app") {
+        cmd = Command::new("open");
+        cmd.arg("-a").arg(program);
+        cmd.args(args);
+        let _ = cwd;
+        cmd.spawn()
+            .map_err(|err| AppError::new("LAUNCH_FAILED", format!("{program}: {err}")))?;
+        return Ok(());
+    }
+    #[cfg(windows)]
+    if lower.ends_with(".cmd") || lower.ends_with(".bat") {
+        cmd = Command::new("cmd");
+        cmd.arg("/C").arg(program);
+        cmd.args(args);
+        if let Some(cwd) = cwd {
+            cmd.current_dir(cwd);
+        }
+        cmd.spawn()
+            .map_err(|err| AppError::new("LAUNCH_FAILED", format!("{program}: {err}")))?;
+        return Ok(());
+    }
+    cmd = Command::new(program);
+    cmd.args(args);
+    if let Some(cwd) = cwd {
+        cmd.current_dir(cwd);
+    }
+    cmd.spawn()
+        .map_err(|err| AppError::new("LAUNCH_FAILED", format!("{program}: {err}")))?;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn open_in_terminal(dir: String) -> AppResult<()> {
+    let path = PathBuf::from(&dir);
+    let target = if path.is_dir() {
+        path
+    } else {
+        path.parent()
+            .map(|p| p.to_path_buf())
+            .ok_or_else(|| AppError::new("INVALID_PATH", "no parent directory"))?
+    };
+    if !target.is_dir() {
+        return Err(AppError::new("NOT_FOUND", "directory not found"));
+    }
+    let target_str = target.to_string_lossy().into_owned();
+
+    #[cfg(target_os = "macos")]
+    {
+        Command::new("open")
+            .arg("-a")
+            .arg("Terminal")
+            .arg(&target_str)
+            .spawn()
+            .map_err(|err| AppError::new("LAUNCH_FAILED", err.to_string()))?;
+        return Ok(());
+    }
+
+    #[cfg(windows)]
+    {
+        if Command::new("wt").arg("-d").arg(&target_str).spawn().is_ok() {
+            return Ok(());
+        }
+        Command::new("cmd")
+            .args(["/C", "start", "", "cmd", "/K", "cd", "/d", &target_str])
+            .spawn()
+            .map_err(|err| AppError::new("LAUNCH_FAILED", err.to_string()))?;
+        return Ok(());
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let mut candidates: Vec<String> = Vec::new();
+        if let Ok(term) = env::var("TERMINAL") {
+            if !term.trim().is_empty() {
+                candidates.push(term);
+            }
+        }
+        for c in [
+            "x-terminal-emulator",
+            "gnome-terminal",
+            "konsole",
+            "xfce4-terminal",
+            "kitty",
+            "alacritty",
+        ] {
+            candidates.push(c.to_string());
+        }
+        for term in candidates {
+            let mut cmd = Command::new(&term);
+            let base = Path::new(&term)
+                .file_name()
+                .map(|n| n.to_string_lossy().to_lowercase())
+                .unwrap_or_default();
+            if base.starts_with("gnome-terminal") || base.starts_with("xfce4-terminal") {
+                cmd.arg("--working-directory").arg(&target_str);
+            } else if base.starts_with("konsole") {
+                cmd.arg("--workdir").arg(&target_str);
+            }
+            cmd.current_dir(&target);
+            if cmd.spawn().is_ok() {
+                return Ok(());
+            }
+        }
+        Err(AppError::new("LAUNCH_FAILED", "no terminal emulator found"))
+    }
+}
+
+#[tauri::command]
+pub fn open_with_launcher(app: AppHandle, launcher_id: String, paths: Vec<String>) -> AppResult<()> {
+    if paths.is_empty() {
+        return Err(AppError::new("INVALID_INPUT", "no paths"));
+    }
+    for def in BUILTINS {
+        if def.id == launcher_id {
+            if def.kind == "terminal" {
+                return open_in_terminal(paths[0].clone());
+            }
+            let launcher = builtin_to_launcher(def);
+            if !launcher.available {
+                return Err(AppError::new("LAUNCHER_UNAVAILABLE", def.name));
+            }
+            let args = expand_args(&launcher.args, &paths);
+            let cwd = Path::new(&paths[0]).parent();
+            return spawn_program(&launcher.program, &args, cwd);
+        }
+    }
+
+    let custom = load_custom(&app)
+        .into_iter()
+        .find(|item| item.id == launcher_id)
+        .ok_or_else(|| AppError::new("LAUNCHER_NOT_FOUND", "launcher not found"))?;
+    if !program_available(&custom.program) {
+        return Err(AppError::new("LAUNCHER_UNAVAILABLE", custom.name));
+    }
+    let args = expand_args(&custom.args, &paths);
+    spawn_program(&custom.program, &args, Path::new(&paths[0]).parent())
+}
+
+#[tauri::command]
+pub fn open_default(app: AppHandle, path: String) -> AppResult<()> {
+    app.opener()
+        .open_path(path, None::<&str>)
+        .map_err(|err| AppError::new("OPEN_FAILED", err.to_string()))
+}
+
+#[tauri::command]
+pub fn reveal_in_file_manager(app: AppHandle, path: String) -> AppResult<()> {
+    app.opener()
+        .reveal_item_in_dir(path)
+        .map_err(|err| AppError::new("OPEN_FAILED", err.to_string()))
+}

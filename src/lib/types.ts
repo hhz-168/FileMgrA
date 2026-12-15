@@ -1,0 +1,260 @@
+export type AppError = {
+  code: string;
+  message: string;
+  params?: Record<string, unknown>;
+};
+
+export type DirEntryInfo = {
+  name: string;
+  path: string;
+  isDir: boolean;
+  isSymlink: boolean;
+  isHidden: boolean;
+  size: number;
+  modified: number | null;
+  extension: string | null;
+};
+
+export type DirListing = {
+  path: string;
+  parent: string | null;
+  entries: DirEntryInfo[];
+  truncated: boolean;
+};
+
+export type SystemDirs = {
+  home: string;
+  desktop: string | null;
+  documents: string | null;
+  downloads: string | null;
+  pictures: string | null;
+  music: string | null;
+  videos: string | null;
+};
+
+export type DriveInfo = {
+  name: string;
+  path: string;
+  fileSystem: string;
+  totalSpace: number;
+  availableSpace: number;
+  isRemovable: boolean;
+  isSystem: boolean;
+};
+
+export type DiskSpace = {
+  total: number;
+  available: number;
+  mountPoint: string;
+};
+
+export type FileInfo = {
+  name: string;
+  path: string;
+  isDir: boolean;
+  isSymlink: boolean;
+  isHidden: boolean;
+  size: number;
+  created: number | null;
+  modified: number | null;
+  accessed: number | null;
+  readonly: boolean;
+  extension: string | null;
+  mode?: string | null;
+  linkTarget?: string | null;
+};
+
+export type ConflictInfo = {
+  name: string;
+  destPath: string;
+  isDir: boolean;
+};
+
+export type Failure = {
+  path: string;
+  code: string;
+  message: string;
+};
+
+export type OpResult = {
+  succeeded: string[];
+  skipped: string[];
+  failed: Failure[];
+  cancelled: boolean;
+};
+
+export type OpProgress = {
+  opId: string;
+  kind: string;
+  current: number;
+  total: number;
+  currentFile: string;
+  bytesDone: number;
+  bytesTotal: number;
+  done: boolean;
+};
+
+export type SearchOptions = {
+  includeHidden: boolean;
+  caseSensitive: boolean;
+  maxResults: number;
+};
+
+export type SearchBatch = {
+  searchId: string;
+  entries: DirEntryInfo[];
+};
+
+export type SearchDone = {
+  searchId: string;
+  total: number;
+  cancelled: boolean;
+  error?: string;
+};
+
+export type PreviewData = {
+  kind: "text" | "image" | "none";
+  content?: string;
+  dataUrl?: string;
+  size: number;
+  truncated: boolean;
+};
+
+export type Launcher = {
+  id: string;
+  name: string;
+  kind: "editor" | "terminal" | "custom";
+  program: string;
+  args: string[];
+  builtin: boolean;
+  available: boolean;
+  icon: string | null;
+};
+
+export type LauncherInput = {
+  id?: string | null;
+  name: string;
+  program: string;
+  args: string[];
+  icon?: string | null;
+};
+
+export type NetworkLocation = {
+  id: string;
+  name: string;
+  kind: "smb" | "webdav";
+  address: string;
+  username?: string | null;
+};
+
+export type NetworkLocationInput = {
+  id?: string | null;
+  name: string;
+  kind: "smb" | "webdav";
+  address: string;
+  username?: string | null;
+};
+
+export type SortKey = "name" | "size" | "modified" | "type";
+export type SortDir = "asc" | "desc";
+
+export type LayoutPreset = "1" | "2v" | "2h" | "3v" | "4v" | "4grid";
+
+export type SearchState = {
+  id: string;
+  root: string;
+  query: string;
+  results: DirEntryInfo[];
+  running: boolean;
+  total: number;
+  cancelled: boolean;
+  done: boolean;
+  error: string | null;
+};
+
+export type PaneTab = {
+  id: string;
+  path: string;
+  address: string;
+  listing: DirListing | null;
+  loading: boolean;
+  error: AppError | null;
+  selection: string[];
+  focusPath: string | null;
+  anchorPath: string | null;
+  sortKey: SortKey;
+  sortDir: SortDir;
+  history: string[];
+  historyIndex: number;
+  filter: string;
+  search: SearchState | null;
+  loadSeq: number;
+};
+
+export type Pane = {
+  id: string;
+  tabs: PaneTab[];
+  activeTabId: string;
+};
+
+export type ClipboardState = {
+  mode: "copy" | "cut";
+  paths: string[];
+};
+
+export type Toast = {
+  id: string;
+  kind: "info" | "success" | "error";
+  message: string;
+};
+
+export type Operation = {
+  opId: string;
+  kind: "copy" | "move" | "delete";
+  current: number;
+  total: number;
+  currentFile: string;
+  bytesDone: number;
+  bytesTotal: number;
+};
+
+export type MenuItem =
+  | {
+      type?: "item";
+      label: string;
+      icon?: string;
+      danger?: boolean;
+      disabled?: boolean;
+      shortcut?: string;
+      action: () => void;
+      submenu?: undefined;
+    }
+  | {
+      type: "submenu";
+      label: string;
+      icon?: string;
+      items: MenuItem[];
+      disabled?: boolean;
+    }
+  | {
+      type: "separator";
+    };
+
+export type DialogState =
+  | { type: "confirm"; title: string; message: string; confirmLabel?: string; danger?: boolean }
+  | { type: "prompt"; title: string; initial: string; placeholder?: string; confirmLabel?: string }
+  | { type: "properties"; path: string }
+  | { type: "launchers" }
+  | { type: "network"; editing: NetworkLocation | null }
+  | { type: "preview"; path: string; name: string }
+  | { type: "shortcuts" }
+  | { type: "settings" }
+  | {
+      type: "conflict";
+      conflicts: ConflictInfo[];
+      sources: string[];
+      destDir: string;
+      kind: "copy" | "move";
+    };
+
+export type ConflictPolicy = "overwrite" | "skip" | "rename";
