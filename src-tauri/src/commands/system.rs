@@ -158,7 +158,8 @@ fn collect_dir_stats(dir: &Path, stats: &mut DirStats) {
 pub async fn dir_stats(path: String) -> AppResult<DirStats> {
     tauri::async_runtime::spawn_blocking(move || {
         let p = PathBuf::from(&path);
-        let meta = std::fs::symlink_metadata(&p).map_err(|err| AppError::from_io(&err, Some(&p)))?;
+        // 與 get_file_info 一致：最上層若為指向目錄的符號連結，跟隨至目標目錄統計
+        let meta = std::fs::metadata(&p).map_err(|err| AppError::from_io(&err, Some(&p)))?;
         if !meta.is_dir() {
             return Ok(DirStats {
                 files: 1,
