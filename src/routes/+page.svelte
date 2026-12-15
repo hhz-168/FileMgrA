@@ -4,7 +4,6 @@
   import { app } from "$lib/state/app.svelte";
   import ContextMenu from "$lib/components/ContextMenu.svelte";
   import Dialogs from "$lib/components/Dialogs.svelte";
-  import Icon from "$lib/components/Icon.svelte";
   import PaneGrid from "$lib/components/PaneGrid.svelte";
   import ProgressPanel from "$lib/components/ProgressPanel.svelte";
   import Sidebar from "$lib/components/Sidebar.svelte";
@@ -208,7 +207,9 @@
   </div>
 {:else}
   <div class="splash">
-    <span class="splash-logo"><Icon name="folder" size={30} /></span>
+    <span class="splash-logo">
+      <img src="/brand-icon.png" alt="" width="64" height="64" draggable="false" />
+    </span>
     <div class="splash-text">
       <strong>FileMgrA</strong>
       <span class="splash-sub">{$t("app.tagline")}</span>
@@ -252,9 +253,15 @@
     width: 64px;
     height: 64px;
     border-radius: 18px;
-    background: linear-gradient(135deg, #4b8df8, #2f6fec);
-    color: #fff;
+    overflow: hidden;
     box-shadow: 0 10px 28px rgba(47, 111, 236, 0.35);
+  }
+
+  .splash-logo img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
   }
 
   .splash-text {

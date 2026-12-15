@@ -17,7 +17,7 @@
 <header class="topbar">
   <div class="brand">
     <span class="brand-mark">
-      <Icon name="folder" size={18} />
+      <img src="/brand-icon.png" alt="" width="26" height="26" draggable="false" />
     </span>
     <span class="brand-name">{$t("app.name")}</span>
   </div>
@@ -148,9 +148,15 @@
     width: 26px;
     height: 26px;
     border-radius: 7px;
-    background: linear-gradient(135deg, #4b8df8, #2f6fec);
-    color: #fff;
-    box-shadow: 0 2px 6px rgba(47, 111, 236, 0.35);
+    overflow: hidden;
+    box-shadow: 0 2px 6px rgba(47, 111, 236, 0.28);
+  }
+
+  .brand-mark img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
   }
 
   .brand-name {
