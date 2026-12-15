@@ -62,7 +62,8 @@
     "viewGrid": "圖示檢視",
     "undo": "復原",
     "resizeColumns": "調整欄寬",
-    "resizeRows": "調整列高"
+    "resizeRows": "調整列高",
+    "resizeColumnWidth": "拖拉調整欄寬"
   },
   "sidebar": {
     "places": "位置",
@@ -99,7 +100,9 @@
     "symlink": "連結",
     "folder": "資料夾",
     "file": "檔案",
-    "ariaLabel": "檔案列表"
+    "ariaLabel": "檔案列表",
+    "columns": "顯示欄位",
+    "resetColumnWidths": "重設欄寬"
   },
   "context": {
     "open": "開啟",
@@ -218,7 +221,10 @@
     "compareTruncated": "檔案過大或行數過多，僅比較是否相同，不顯示逐行差異",
     "compareSummary": "新增 {added} 行、刪除 {removed} 行",
     "compareA": "檔案 A",
-    "compareB": "檔案 B"
+    "compareB": "檔案 B",
+    "settingsPreview": "檢視器",
+    "settingsAutoPreview": "選取檔案時自動顯示預覽浮窗",
+    "settingsAutoPreviewHint": "支援圖片與常見文字檔；浮窗會出現在所選窗格的另一側"
   },
   "shortcuts": {
     "nav": "導航",
@@ -257,7 +263,8 @@
     "free": "可用 {free} / {total}",
     "loading": "載入中…",
     "ready": "就緒",
-    "searchResults": "搜尋結果 {count} 筆"
+    "searchResults": "搜尋結果 {count} 筆",
+    "selectedCount": "已選 {count} 項"
   },
   "op": {
     "copy": "複製",

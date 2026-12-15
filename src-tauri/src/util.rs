@@ -28,49 +28,112 @@ pub fn is_hidden(name: &str, meta: &std::fs::Metadata) -> bool {
     }
 }
 
-pub fn make_entry(path: &Path) -> Option<DirEntryInfo> {
+/// 列表需要向後端抓取哪些欄位（其餘欄位可省去 stat 系統呼叫）
+#[derive(Debug, Clone, Copy)]
+pub struct EntryFields {
+    pub size: bool,
+    pub modified: bool,
+}
+
+impl EntryFields {
+    pub fn all() -> Self {
+        Self {
+            size: true,
+            modified: true,
+        }
+    }
+}
+
+#[cfg(windows)]
+fn has_hidden_attr(meta: &std::fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    // FILE_ATTRIBUTE_HIDDEN = 0x2
+    meta.file_attributes() & 0x2 != 0
+}
+
+#[cfg(not(windows))]
+fn has_hidden_attr(_meta: &std::fs::Metadata) -> bool {
+    false
+}
+
+/// 建立 DirEntryInfo。可傳入 read_dir 已取得的 file_type 以避免額外 stat；
+/// 依 `fields` 決定是否需要讀取檔案大小與修改時間。
+pub fn make_entry_with(
+    path: &Path,
+    file_type: Option<std::fs::FileType>,
+    fields: EntryFields,
+) -> Option<DirEntryInfo> {
     let name = path.file_name()?.to_string_lossy().into_owned();
-    let link_meta = std::fs::symlink_metadata(path).ok()?;
-    let is_symlink = link_meta.file_type().is_symlink();
-    let target_meta = if is_symlink {
-        std::fs::metadata(path).ok()
-    } else {
-        Some(link_meta.clone())
+    let ft = match file_type {
+        Some(ft) => ft,
+        None => std::fs::symlink_metadata(path).ok()?.file_type(),
     };
+    let is_symlink = ft.is_symlink();
+    let mut is_dir = ft.is_dir();
+    let mut is_hidden = name.starts_with('.');
+    let mut size = 0u64;
+    let mut modified = None;
 
-    let Some(meta) = target_meta else {
-        // 失效的符號連結：仍列出來
-        return Some(DirEntryInfo {
-            is_hidden: is_hidden(&name, &link_meta),
-            path: path.to_string_lossy().into_owned(),
-            name,
-            is_dir: false,
-            is_symlink,
-            size: 0,
-            modified: None,
-            extension: None,
-        });
-    };
+    let need_meta = is_symlink || fields.size || fields.modified || cfg!(windows);
+    if need_meta {
+        let meta = if is_symlink {
+            std::fs::metadata(path).ok()
+        } else {
+            std::fs::symlink_metadata(path).ok()
+        };
+        match meta {
+            Some(meta) => {
+                if is_symlink {
+                    is_dir = meta.is_dir();
+                }
+                if fields.size {
+                    size = if is_dir { 0 } else { meta.len() };
+                }
+                if fields.modified {
+                    modified = to_ms(meta.modified());
+                }
+                if !is_hidden && has_hidden_attr(&meta) {
+                    is_hidden = true;
+                }
+            }
+            None => {
+                if !is_symlink {
+                    return None;
+                }
+                // 失效的符號連結：仍列出來
+                if fields.modified {
+                    if let Ok(link_meta) = std::fs::symlink_metadata(path) {
+                        modified = to_ms(link_meta.modified());
+                        if !is_hidden && has_hidden_attr(&link_meta) {
+                            is_hidden = true;
+                        }
+                    }
+                }
+            }
+        }
+    }
 
-    let is_dir = meta.is_dir();
     let extension = if is_dir {
         None
     } else {
         path.extension()
             .map(|ext| ext.to_string_lossy().to_lowercase())
     };
-    let modified = to_ms(meta.modified());
 
     Some(DirEntryInfo {
-        is_hidden: is_hidden(&name, &meta),
-        path: path.to_string_lossy().into_owned(),
         name,
+        path: path.to_string_lossy().into_owned(),
         is_dir,
         is_symlink,
-        size: if is_dir { 0 } else { meta.len() },
+        is_hidden,
+        size,
         modified,
         extension,
     })
+}
+
+pub fn make_entry(path: &Path) -> Option<DirEntryInfo> {
+    make_entry_with(path, None, EntryFields::all())
 }
 
 /// 驗證單一檔名／資料夾名稱（不可包含路徑分隔符與非法字元）

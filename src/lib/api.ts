@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
   AppError,
+  ListFields,
   CompareResult,
   ConflictInfo,
   DirListing,
@@ -26,7 +27,8 @@ export const api = {
   getFileInfo: (path: string) => invoke<FileInfo>("get_file_info", { path }),
   dirStats: (path: string) => invoke<DirStats>("dir_stats", { path }),
 
-  listDir: (path: string) => invoke<DirListing>("list_dir", { path }),
+  listDir: (path: string, fields: ListFields = { size: true, modified: true }) =>
+    invoke<DirListing>("list_dir", { path, fields }),
   mkdir: (parent: string, name: string) => invoke<string>("mkdir", { parent, name }),
   rename: (path: string, newName: string) => invoke<string>("rename", { path, newName }),
   deleteToTrash: (paths: string[]) => invoke<OpResult>("delete_to_trash", { paths }),

@@ -8,6 +8,8 @@ import { ensureLocaleLoaded, setupI18n, translateError, type TranslationValues }
 import type {
   AppError,
   ClipboardState,
+  ColumnKey,
+  ColumnWidths,
   ConflictInfo,
   ConflictPolicy,
   DialogState,
@@ -20,6 +22,7 @@ import type {
   LauncherInput,
   LayoutPreset,
   LayoutSizing,
+  ListFields,
   MenuItem,
   NetworkLocation,
   NetworkLocationInput,
@@ -38,7 +41,7 @@ import type {
   ViewMode,
   Operation,
 } from "$lib/types";
-import { basename, dirname, sortEntries } from "$lib/utils";
+import { basename, dirname, isPackageEntry, sortEntries } from "$lib/utils";
 
 const t = (key: string, values?: TranslationValues): string => {
   const fn = get(tStore);
@@ -75,6 +78,26 @@ function layoutCount(layout: LayoutPreset): number {
 }
 
 export const ALL_LAYOUTS: LayoutPreset[] = ["1", "2v", "2h", "3v", "4v", "4grid"];
+
+export const ALL_COLUMNS: ColumnKey[] = ["name", "size", "modified", "type"];
+
+export const COLUMN_MIN_WIDTH: Record<ColumnKey, number> = {
+  name: 120,
+  size: 56,
+  modified: 72,
+  type: 56,
+};
+
+export const COLUMN_MAX_WIDTH = 640;
+
+export const DEFAULT_COLUMN_WIDTHS: ColumnWidths = {
+  name: 280,
+  size: 96,
+  modified: 150,
+  type: 96,
+};
+
+const EMPTY_ENTRIES: DirEntryInfo[] = [];
 
 export function defaultLayoutSizing(layout: LayoutPreset): LayoutSizing {
   switch (layout) {
@@ -130,6 +153,9 @@ class AppState {
   showHidden = $state(false);
   sidebarOpen = $state(true);
   viewMode = $state<ViewMode>("list");
+  visibleColumns = $state<ColumnKey[]>(["name", "size", "modified"]);
+  columnWidths = $state<ColumnWidths>({ ...DEFAULT_COLUMN_WIDTHS });
+  autoPreview = $state(true);
   layoutSizing = $state<Record<string, LayoutSizing>>({});
   openWithDefaults = $state<Record<string, string>>({});
   renaming = $state<RenameState | null>(null);
@@ -157,6 +183,7 @@ class AppState {
   dragSourcePaneId: string | null = null;
   dragTab: { paneId: string; tabId: string } | null = null;
   private undoing = false;
+  private entriesCache = new WeakMap<object, Map<string, DirEntryInfo[]>>();
   watchedPaths = new Set<string>();
   private unlisteners: UnlistenFn[] = [];
   private saveTimer: ReturnType<typeof setTimeout> | null = null;
@@ -193,6 +220,27 @@ class AppState {
     if (saved.viewMode === "list" || saved.viewMode === "grid") {
       this.viewMode = saved.viewMode;
     }
+    if (Array.isArray(saved.visibleColumns)) {
+      const wanted = new Set(
+        (saved.visibleColumns as unknown[]).filter((item): item is ColumnKey =>
+          typeof item === "string" && ALL_COLUMNS.includes(item as ColumnKey)
+        )
+      );
+      wanted.add("name");
+      this.visibleColumns = ALL_COLUMNS.filter((col) => wanted.has(col));
+    }
+    if (saved.columnWidths && typeof saved.columnWidths === "object") {
+      const rawWidths = saved.columnWidths as Record<string, unknown>;
+      const widths: ColumnWidths = { ...DEFAULT_COLUMN_WIDTHS };
+      for (const key of ALL_COLUMNS) {
+        const value = Number(rawWidths[key]);
+        if (Number.isFinite(value) && value > 0) {
+          widths[key] = Math.max(COLUMN_MIN_WIDTH[key], Math.min(COLUMN_MAX_WIDTH, value));
+        }
+      }
+      this.columnWidths = widths;
+    }
+    if (typeof saved.autoPreview === "boolean") this.autoPreview = saved.autoPreview;
     const savedSizes =
       saved.layoutSizing && typeof saved.layoutSizing === "object"
         ? (saved.layoutSizing as Record<string, unknown>)
@@ -396,7 +444,7 @@ class AppState {
     if (!opts.silent) tab.loading = true;
     tab.error = null;
     try {
-      const listing = await api.listDir(target);
+      const listing = await api.listDir(target, this.neededFields());
       if (seq !== tab.loadSeq) return false;
       tab.listing = listing;
       tab.path = listing.path;
@@ -503,13 +551,26 @@ class AppState {
   }
 
   getEntries(tab: PaneTab): DirEntryInfo[] {
-    let entries = tab.listing?.entries ?? [];
-    if (!this.showHidden) entries = entries.filter((entry) => !entry.isHidden);
+    const listing = tab.listing;
+    if (!listing) return EMPTY_ENTRIES;
     const query = tab.filter.trim().toLowerCase();
+    const key = `${this.showHidden ? 1 : 0}|${query}|${tab.sortKey}|${tab.sortDir}|${this.locale}`;
+    let cache = this.entriesCache.get(listing);
+    const hit = cache?.get(key);
+    if (hit) return hit;
+    let entries = listing.entries;
+    if (!this.showHidden) entries = entries.filter((entry) => !entry.isHidden);
     if (query) {
       entries = entries.filter((entry) => entry.name.toLowerCase().includes(query));
     }
-    return sortEntries(entries, tab.sortKey, tab.sortDir, this.locale);
+    const result = sortEntries(entries, tab.sortKey, tab.sortDir, this.locale);
+    if (!cache) {
+      cache = new Map();
+      this.entriesCache.set(listing, cache);
+    }
+    if (cache.size > 16) cache.clear();
+    cache.set(key, result);
+    return result;
   }
 
   toggleSort(tab: PaneTab, key: SortKey) {
@@ -631,8 +692,9 @@ class AppState {
     if (!pane || !tab) return null;
     const entries = this.getDisplayEntries(tab);
     const selected = tab.selection.length > 0 ? tab.selection : tab.focusPath ? [tab.focusPath] : [];
+    const byPath = new Map(entries.map((entry) => [entry.path, entry]));
     const targets = selected
-      .map((p) => entries.find((entry) => entry.path === p))
+      .map((p) => byPath.get(p))
       .filter((entry): entry is DirEntryInfo => Boolean(entry));
     return { pane, tab, entries: targets };
   }
@@ -640,6 +702,11 @@ class AppState {
   // ---------- 開啟與外部程式 ----------
   async openEntry(tab: PaneTab, entry: DirEntryInfo) {
     if (entry.isDir) {
+      // macOS 套件（.photoslibrary、.app 等）交給系統開啟，不直接瀏覽內部
+      if (isPackageEntry(entry)) {
+        await this.openDefault(entry.path);
+        return;
+      }
       await this.navigate(tab, entry.path);
       return;
     }
@@ -974,6 +1041,77 @@ class AppState {
   setViewMode(mode: ViewMode) {
     if (this.viewMode === mode) return;
     this.viewMode = mode;
+    this.saveSoon();
+  }
+
+  hasColumn(key: ColumnKey): boolean {
+    return this.visibleColumns.includes(key);
+  }
+
+  neededFields(): ListFields {
+    return {
+      size: this.visibleColumns.includes("size"),
+      modified: this.visibleColumns.includes("modified"),
+    };
+  }
+
+  private async reloadAllListings() {
+    const tasks: Promise<unknown>[] = [];
+    for (const pane of this.panes) {
+      for (const tab of pane.tabs) {
+        if (tab.listing) {
+          tasks.push(
+            this.loadTab(tab, tab.path, { history: "none", silent: true, keepSelection: true })
+          );
+        }
+      }
+    }
+    await Promise.all(tasks);
+  }
+
+  setColumnVisible(key: ColumnKey, visible: boolean) {
+    if (key === "name") return;
+    if (this.visibleColumns.includes(key) === visible) return;
+    const wanted = new Set<ColumnKey>(this.visibleColumns);
+    if (visible) wanted.add(key);
+    else wanted.delete(key);
+    wanted.add("name");
+    const next = ALL_COLUMNS.filter((col) => wanted.has(col));
+    this.visibleColumns = next;
+    for (const pane of this.panes) {
+      for (const tab of pane.tabs) {
+        if (!next.includes(tab.sortKey as ColumnKey)) {
+          tab.sortKey = "name";
+          tab.sortDir = "asc";
+        }
+      }
+    }
+    this.saveSoon();
+    void this.reloadAllListings();
+  }
+
+  setColumnWidth(key: ColumnKey, width: number, persist = true) {
+    const clamped = Math.max(
+      COLUMN_MIN_WIDTH[key],
+      Math.min(COLUMN_MAX_WIDTH, Math.round(width))
+    );
+    if (this.columnWidths[key] === clamped) return;
+    this.columnWidths = { ...this.columnWidths, [key]: clamped };
+    if (persist) this.saveSoon();
+  }
+
+  resetColumnWidth(key: ColumnKey) {
+    this.setColumnWidth(key, DEFAULT_COLUMN_WIDTHS[key]);
+  }
+
+  resetAllColumnWidths() {
+    this.columnWidths = { ...DEFAULT_COLUMN_WIDTHS };
+    this.saveSoon();
+  }
+
+  setAutoPreview(enabled: boolean) {
+    if (this.autoPreview === enabled) return;
+    this.autoPreview = enabled;
     this.saveSoon();
   }
 
@@ -1436,8 +1574,9 @@ class AppState {
     }
     const entries = this.getDisplayEntries(tab);
     const selectedPaths = tab.selection.length > 0 ? tab.selection : [entry.path];
+    const byPath = new Map(entries.map((item) => [item.path, item]));
     const targets = selectedPaths
-      .map((p) => entries.find((item) => item.path === p))
+      .map((p) => byPath.get(p))
       .filter((item): item is DirEntryInfo => Boolean(item));
     const primary = targets[0] ?? entry;
     const mod = modKeyLabel();
@@ -1720,6 +1859,9 @@ class AppState {
       showHidden: this.showHidden,
       sidebarOpen: this.sidebarOpen,
       viewMode: this.viewMode,
+      visibleColumns: this.visibleColumns,
+      columnWidths: this.columnWidths,
+      autoPreview: this.autoPreview,
       layoutSizing: this.layoutSizing,
       openWithDefaults: this.openWithDefaults,
       panePaths: this.panes.map((pane) => this.getActiveTabByPane(pane)?.path ?? ""),

@@ -62,7 +62,8 @@
     "viewGrid": "Icon grid view",
     "undo": "Undo",
     "resizeColumns": "Resize columns",
-    "resizeRows": "Resize rows"
+    "resizeRows": "Resize rows",
+    "resizeColumnWidth": "Drag to resize column"
   },
   "sidebar": {
     "places": "Places",
@@ -99,7 +100,9 @@
     "symlink": "link",
     "folder": "Folder",
     "file": "File",
-    "ariaLabel": "File list"
+    "ariaLabel": "File list",
+    "columns": "Visible columns",
+    "resetColumnWidths": "Reset column widths"
   },
   "context": {
     "open": "Open",
@@ -218,7 +221,10 @@
     "compareTruncated": "File is too large or has too many lines; only equality was checked",
     "compareSummary": "{added} lines added, {removed} lines removed",
     "compareA": "File A",
-    "compareB": "File B"
+    "compareB": "File B",
+    "settingsPreview": "Previewer",
+    "settingsAutoPreview": "Show floating preview when a file is selected",
+    "settingsAutoPreviewHint": "Supports images and common text files; appears on the opposite side of the selected pane"
   },
   "shortcuts": {
     "nav": "Navigation",
@@ -257,7 +263,8 @@
     "free": "{free} free of {total}",
     "loading": "Loading…",
     "ready": "Ready",
-    "searchResults": "{count} search results"
+    "searchResults": "{count} search results",
+    "selectedCount": "{count} selected"
   },
   "op": {
     "copy": "Copy",

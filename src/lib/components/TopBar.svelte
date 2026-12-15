@@ -1,8 +1,22 @@
 <script lang="ts">
   import { t } from "svelte-i18n";
-  import { app } from "$lib/state/app.svelte";
+  import { ALL_COLUMNS, app } from "$lib/state/app.svelte";
   import type { LayoutPreset } from "$lib/types";
   import Icon from "./Icon.svelte";
+
+  let columnsWrap = $state<HTMLDivElement | null>(null);
+  let columnsOpen = $state(false);
+
+  $effect(() => {
+    if (!columnsOpen) return;
+    const onPointerDown = (event: PointerEvent) => {
+      if (!columnsWrap) return;
+      if (columnsWrap.contains(event.target as Node)) return;
+      columnsOpen = false;
+    };
+    window.addEventListener("pointerdown", onPointerDown);
+    return () => window.removeEventListener("pointerdown", onPointerDown);
+  });
 
   const layouts: { id: LayoutPreset; labelKey: string }[] = [
     { id: "1", labelKey: "toolbar.layout.1" },
@@ -118,6 +132,59 @@
     </button>
   </div>
 
+  <div class="divider"></div>
+
+  <div class="columns-wrap" bind:this={columnsWrap}>
+    <button
+      type="button"
+      class="icon-btn"
+      class:active={columnsOpen}
+      title={$t("list.columns")}
+      aria-label={$t("list.columns")}
+      aria-expanded={columnsOpen}
+      onclick={() => (columnsOpen = !columnsOpen)}
+    >
+      <Icon name="columns" size={17} />
+    </button>
+    {#if columnsOpen}
+      <div class="columns-pop" role="group" aria-label={$t("list.columns")}>
+        <div class="columns-title">{$t("list.columns")}</div>
+        {#each ALL_COLUMNS as col (col)}
+          <label class="columns-item" class:locked={col === "name"}>
+            <input
+              type="checkbox"
+              checked={app.visibleColumns.includes(col)}
+              disabled={col === "name"}
+              onchange={(event) =>
+                app.setColumnVisible(col, (event.currentTarget as HTMLInputElement).checked)}
+            />
+            <span>
+              {$t(
+                col === "name"
+                  ? "list.name"
+                  : col === "size"
+                    ? "list.size"
+                    : col === "modified"
+                      ? "list.modified"
+                      : "list.type"
+              )}
+            </span>
+          </label>
+        {/each}
+        <div class="columns-sep"></div>
+        <button
+          type="button"
+          class="columns-reset"
+          onclick={() => {
+            app.resetAllColumnWidths();
+            columnsOpen = false;
+          }}
+        >
+          {$t("list.resetColumnWidths")}
+        </button>
+      </div>
+    {/if}
+  </div>
   <div class="spacer"></div>
 
   <button
@@ -276,5 +343,79 @@
   .toggle-chip.active {
     background: var(--accent-soft);
     color: var(--accent);
+  }
+
+  .columns-wrap {
+    position: relative;
+    display: inline-flex;
+  }
+
+  .columns-pop {
+    position: absolute;
+    top: calc(100% + 6px);
+    right: 0;
+    z-index: 120;
+    min-width: 176px;
+    padding: 6px;
+    background: var(--bg-panel);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    box-shadow: var(--shadow-md);
+  }
+
+  .columns-title {
+    padding: 4px 8px 6px;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: var(--text-faint);
+  }
+
+  .columns-item {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    height: 30px;
+    padding: 0 8px;
+    border-radius: 6px;
+    font-size: 12.5px;
+    color: var(--text);
+    cursor: pointer;
+  }
+
+  .columns-item:hover {
+    background: var(--bg-hover);
+  }
+
+  .columns-item.locked {
+    color: var(--text-muted);
+    cursor: default;
+  }
+
+  .columns-item input {
+    accent-color: var(--accent);
+  }
+
+  .columns-sep {
+    height: 1px;
+    margin: 5px 4px;
+    background: var(--border);
+  }
+
+  .columns-reset {
+    display: flex;
+    align-items: center;
+    width: 100%;
+    height: 28px;
+    padding: 0 8px;
+    border-radius: 6px;
+    font-size: 12px;
+    color: var(--text-muted);
+  }
+
+  .columns-reset:hover {
+    background: var(--bg-hover);
+    color: var(--text);
   }
 </style>

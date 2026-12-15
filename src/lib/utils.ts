@@ -130,3 +130,47 @@ export function joinPath(dir: string, name: string): string {
   if (dir.endsWith("/") || dir.endsWith("\\")) return `${dir}${name}`;
   return `${dir}${sep}${name}`;
 }
+
+export const PREVIEW_IMAGE_EXTS = [
+  "png", "jpg", "jpeg", "gif", "webp", "bmp", "heic", "heif", "tiff", "tif", "avif",
+];
+export const PREVIEW_TEXT_EXTS = [
+  "txt", "md", "markdown", "json", "toml", "yaml", "yml", "js", "mjs", "cjs", "ts", "tsx",
+  "jsx", "svelte", "rs", "py", "html", "htm", "css", "scss", "less", "xml", "csv", "tsv",
+  "sh", "zsh", "bash", "log", "ini", "conf", "cfg", "env", "c", "h", "cpp", "hpp", "cc",
+  "java", "go", "rb", "php", "sql", "svg", "lock", "gitignore", "dockerfile", "vue",
+];
+
+export function isPreviewableEntry(
+  entry: Pick<DirEntryInfo, "isDir" | "extension"> | null | undefined
+): boolean {
+  if (!entry || entry.isDir) return false;
+  const ext = (entry.extension ?? "").toLowerCase();
+  if (!ext) return false;
+  return PREVIEW_IMAGE_EXTS.includes(ext) || PREVIEW_TEXT_EXTS.includes(ext);
+}
+
+const PACKAGE_EXTS = new Set([
+  "app", "photoslibrary", "photolibrary", "musiclibrary", "tvlibrary", "aplibrary",
+  "imovielibrary", "theater", "fcpbundle", "logicx", "band", "bundle", "framework",
+  "plugin", "kext", "prefpane", "qlgenerator", "saver", "service", "workflow",
+  "rtfd", "pages", "numbers", "keynote", "xcodeproj", "xcworkspace", "playground",
+  "tmbundle", "mdimporter", "spanel", "action", "osax", "scptd", "xpc",
+]);
+
+function suffixFromName(name: string): string {
+  const idx = name.lastIndexOf(".");
+  if (idx <= 0 || idx === name.length - 1) return "";
+  return name.slice(idx + 1).toLowerCase();
+}
+
+/// macOS 套件（bundle）：本質是資料夾，但應交給系統開啟（例如 .photoslibrary 開相片 App、.app 啟動程式）
+export function isPackageEntry(
+  entry: Pick<DirEntryInfo, "isDir" | "extension" | "name"> | null | undefined
+): boolean {
+  if (!entry || !entry.isDir) return false;
+  // 後端對資料夾不填 extension，因此以名稱判斷套件副檔名
+  const ext = (entry.extension || suffixFromName(entry.name)).toLowerCase();
+  if (!ext) return false;
+  return PACKAGE_EXTS.has(ext);
+}

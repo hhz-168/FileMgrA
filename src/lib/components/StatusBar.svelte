@@ -8,8 +8,9 @@
   const entries = $derived(tab ? app.getDisplayEntries(tab) : []);
   const dirCount = $derived(entries.filter((entry) => entry.isDir).length);
   const fileCount = $derived(entries.length - dirCount);
+  const selectedSet = $derived(new Set(tab?.selection ?? []));
   const selectedEntries = $derived(
-    tab ? entries.filter((entry) => tab.selection.includes(entry.path)) : []
+    selectedSet.size > 0 ? entries.filter((entry) => selectedSet.has(entry.path)) : []
   );
   const selectedSize = $derived(
     selectedEntries.reduce((sum, entry) => sum + (entry.isDir ? 0 : entry.size), 0)
@@ -40,9 +41,13 @@
     {#if selectedEntries.length > 0}
       <span class="dot">·</span>
       <span class="stat selected">
-        {$t("status.selected", {
-          values: { count: selectedEntries.length, size: formatSize(selectedSize) },
-        })}
+        {#if app.hasColumn("size")}
+          {$t("status.selected", {
+            values: { count: selectedEntries.length, size: formatSize(selectedSize) },
+          })}
+        {:else}
+          {$t("status.selectedCount", { values: { count: selectedEntries.length } })}
+        {/if}
       </span>
     {/if}
   </div>

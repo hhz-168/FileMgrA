@@ -1,6 +1,6 @@
 use crate::error::{AppError, AppResult};
-use crate::models::{ConflictInfo, DirEntryInfo, DirListing, Failure, OpProgress, OpResult};
-use crate::util::{make_entry, validate_name};
+use crate::models::{ConflictInfo, DirEntryInfo, DirListing, Failure, ListFields, OpProgress, OpResult};
+use crate::util::{EntryFields, make_entry_with, validate_name};
 use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::fs::{self, File};
@@ -23,9 +23,17 @@ fn is_cancelled(flag: &Arc<AtomicBool>) -> bool {
 }
 
 #[tauri::command(async)]
-pub fn list_dir(path: String) -> AppResult<DirListing> {
+pub fn list_dir(path: String, fields: Option<ListFields>) -> AppResult<DirListing> {
     let dir = PathBuf::from(&path);
     let read_dir = fs::read_dir(&dir).map_err(|err| AppError::from_io(&err, Some(&dir)))?;
+    let wanted = fields.unwrap_or(ListFields {
+        size: true,
+        modified: true,
+    });
+    let entry_fields = EntryFields {
+        size: wanted.size,
+        modified: wanted.modified,
+    };
 
     let mut entries: Vec<DirEntryInfo> = Vec::new();
     let mut truncated = false;
@@ -34,7 +42,8 @@ pub fn list_dir(path: String) -> AppResult<DirListing> {
             truncated = true;
             break;
         }
-        if let Some(info) = make_entry(&entry.path()) {
+        let file_type = entry.file_type().ok();
+        if let Some(info) = make_entry_with(&entry.path(), file_type, entry_fields) {
             entries.push(info);
         }
     }

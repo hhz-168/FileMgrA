@@ -2,6 +2,7 @@
   import { t } from "svelte-i18n";
   import { app } from "$lib/state/app.svelte";
   import Pane from "./Pane.svelte";
+  import PreviewPanel from "./PreviewPanel.svelte";
 
   const PAD = 8;
   const GAP = 8;
@@ -142,6 +143,8 @@
       <span class="splitter-bar"></span>
     </div>
   {/each}
+
+  <PreviewPanel />
 </div>
 
 <style>

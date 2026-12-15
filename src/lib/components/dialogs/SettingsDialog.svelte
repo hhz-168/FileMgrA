@@ -28,6 +28,19 @@
   </section>
 
   <section class="section">
+    <h3>{$t("dialog.settingsPreview")}</h3>
+    <label class="check-row">
+      <input
+        type="checkbox"
+        checked={app.autoPreview}
+        onchange={(event) => app.setAutoPreview((event.currentTarget as HTMLInputElement).checked)}
+      />
+      <span>{$t("dialog.settingsAutoPreview")}</span>
+    </label>
+    <p class="hint">{$t("dialog.settingsAutoPreviewHint")}</p>
+  </section>
+
+  <section class="section">
     <h3>{$t("dialog.settingsAbout")}</h3>
     <dl class="info-grid">
       <dt>{$t("app.name")}</dt>
@@ -48,6 +61,19 @@
 <style>
   .section {
     margin-bottom: 16px;
+  }
+
+  .check-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 13px;
+    color: var(--text);
+    cursor: pointer;
+  }
+
+  .check-row input {
+    accent-color: var(--accent);
   }
 
   .section h3 {

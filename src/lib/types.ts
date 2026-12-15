@@ -164,6 +164,15 @@ export type NetworkLocationInput = {
 
 export type ViewMode = "list" | "grid";
 
+export type ColumnKey = "name" | "size" | "modified" | "type";
+
+export type ColumnWidths = Record<ColumnKey, number>;
+
+export type ListFields = {
+  size: boolean;
+  modified: boolean;
+};
+
 export type LayoutSizing = {
   cols: number[];
   rows: number[];

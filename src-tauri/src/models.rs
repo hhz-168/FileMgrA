@@ -14,6 +14,14 @@ pub struct DirEntryInfo {
     pub extension: Option<String>,
 }
 
+/// 前端可指定列表需要哪些欄位，未勾選的欄位後端就不讀取（減少 stat 呼叫）
+#[derive(Debug, Default, Clone, Copy, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ListFields {
+    pub size: bool,
+    pub modified: bool,
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DirListing {
