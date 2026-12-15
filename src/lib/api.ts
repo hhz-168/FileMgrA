@@ -3,6 +3,7 @@ import type {
   AppError,
   ConflictInfo,
   DirListing,
+  DirStats,
   DiskSpace,
   DriveInfo,
   FileInfo,
@@ -22,6 +23,7 @@ export const api = {
   listDrives: () => invoke<DriveInfo[]>("list_drives"),
   diskSpace: (path: string) => invoke<DiskSpace>("disk_space", { path }),
   getFileInfo: (path: string) => invoke<FileInfo>("get_file_info", { path }),
+  dirStats: (path: string) => invoke<DirStats>("dir_stats", { path }),
 
   listDir: (path: string) => invoke<DirListing>("list_dir", { path }),
   mkdir: (parent: string, name: string) => invoke<string>("mkdir", { parent, name }),

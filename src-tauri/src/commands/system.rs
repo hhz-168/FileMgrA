@@ -1,5 +1,5 @@
 use crate::error::{AppError, AppResult};
-use crate::models::{DiskSpace, DriveInfo, FileInfo, SystemDirs};
+use crate::models::{DirStats, DiskSpace, DriveInfo, FileInfo, SystemDirs};
 use crate::util::{is_hidden, to_ms};
 use std::path::{Path, PathBuf};
 use sysinfo::Disks;
@@ -124,6 +124,51 @@ pub async fn get_file_info(path: String) -> AppResult<FileInfo> {
             mode,
             link_target,
         })
+    })
+    .await
+    .map_err(|err| AppError::new("TASK_ERROR", err.to_string()))?
+}
+
+fn collect_dir_stats(dir: &Path, stats: &mut DirStats) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            // 不跟隨符號連結，避免無限迴圈；連結本身計入檔案數
+            stats.files += 1;
+            continue;
+        }
+        if meta.is_dir() {
+            stats.folders += 1;
+            collect_dir_stats(&path, stats);
+        } else {
+            stats.files += 1;
+            stats.size = stats.size.saturating_add(meta.len());
+        }
+    }
+}
+
+/// 遞迴統計目錄內的檔案數、子資料夾數與總容量
+#[tauri::command]
+pub async fn dir_stats(path: String) -> AppResult<DirStats> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let p = PathBuf::from(&path);
+        let meta = std::fs::symlink_metadata(&p).map_err(|err| AppError::from_io(&err, Some(&p)))?;
+        if !meta.is_dir() {
+            return Ok(DirStats {
+                files: 1,
+                folders: 0,
+                size: meta.len(),
+            });
+        }
+        let mut stats = DirStats::default();
+        collect_dir_stats(&p, &mut stats);
+        Ok(stats)
     })
     .await
     .map_err(|err| AppError::new("TASK_ERROR", err.to_string()))?

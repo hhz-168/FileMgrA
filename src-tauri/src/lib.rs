@@ -23,6 +23,7 @@ pub fn run() {
             commands::system::list_drives,
             commands::system::disk_space,
             commands::system::get_file_info,
+            commands::system::dir_stats,
             commands::fs::list_dir,
             commands::fs::mkdir,
             commands::fs::rename,

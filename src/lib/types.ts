@@ -120,6 +120,12 @@ export type PreviewData = {
   truncated: boolean;
 };
 
+export type DirStats = {
+  files: number;
+  folders: number;
+  size: number;
+};
+
 export type Launcher = {
   id: string;
   name: string;

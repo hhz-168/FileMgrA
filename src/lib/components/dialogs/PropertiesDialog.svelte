@@ -3,7 +3,7 @@
   import { api, toAppError } from "$lib/api";
   import { translateError } from "$lib/i18n";
   import { app } from "$lib/state/app.svelte";
-  import type { AppError, FileInfo } from "$lib/types";
+  import type { AppError, DirStats, FileInfo } from "$lib/types";
   import { formatDate, formatSize } from "$lib/utils";
   import Modal from "../Modal.svelte";
 
@@ -12,6 +12,8 @@
   let info = $state<FileInfo | null>(null);
   let error = $state<AppError | null>(null);
   let loading = $state(true);
+  let dirStats = $state<DirStats | null>(null);
+  let statsLoading = $state(false);
 
   $effect(() => {
     const target = path;
@@ -22,6 +24,19 @@
       .then((result) => {
         info = result;
         loading = false;
+        if (result.isDir) {
+          dirStats = null;
+          statsLoading = true;
+          api
+            .dirStats(result.path)
+            .then((stats) => {
+              dirStats = stats;
+              statsLoading = false;
+            })
+            .catch(() => {
+              statsLoading = false;
+            });
+        }
       })
       .catch((err) => {
         error = toAppError(err);
@@ -49,7 +64,28 @@
       <dd>{info.path}</dd>
       <dt>{$t("dialog.propType")}</dt>
       <dd>{typeText}</dd>
-      {#if !info.isDir}
+      {#if info.isDir}
+        <dt>{$t("dialog.propSize")}</dt>
+        <dd>
+          {#if statsLoading}
+            {$t("dialog.propCalculating")}
+          {:else if dirStats}
+            {formatSize(dirStats.size)}（{dirStats.size.toLocaleString()} bytes）
+          {:else}
+            —
+          {/if}
+        </dd>
+        <dt>{$t("dialog.propContents")}</dt>
+        <dd>
+          {#if statsLoading}
+            {$t("dialog.propCalculating")}
+          {:else if dirStats}
+            {dirStats.files.toLocaleString()} {$t("dialog.propFiles")}、{dirStats.folders.toLocaleString()} {$t("dialog.propFolders")}
+          {:else}
+            —
+          {/if}
+        </dd>
+      {:else}
         <dt>{$t("dialog.propSize")}</dt>
         <dd>{formatSize(info.size)}（{info.size.toLocaleString()} bytes）</dd>
       {/if}

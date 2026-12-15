@@ -196,7 +196,11 @@
     "settingsVersion": "版本",
     "settingsSaveLocation": "設定儲存於應用程式設定目錄",
     "confirmDefault": "確定",
-    "launcherPickApp": "選擇 .app 套件…"
+    "launcherPickApp": "選擇 .app 套件…",
+    "propContents": "內容",
+    "propFolders": "資料夾",
+    "propFiles": "檔案",
+    "propCalculating": "計算中…"
   },
   "shortcuts": {
     "nav": "導航",

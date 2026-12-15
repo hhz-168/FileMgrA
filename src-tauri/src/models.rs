@@ -75,6 +75,14 @@ pub struct FileInfo {
     pub link_target: Option<String>,
 }
 
+#[derive(Debug, Default, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DirStats {
+    pub files: u64,
+    pub folders: u64,
+    pub size: u64,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ConflictInfo {
