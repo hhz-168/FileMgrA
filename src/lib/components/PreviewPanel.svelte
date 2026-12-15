@@ -38,6 +38,7 @@
 
   let dismissedPath = $state<string | null>(null);
   let side = $state<"left" | "right">("right");
+  let leftOffset = $state(16);
   let resizeTick = $state(0);
   let data = $state<PreviewData | null>(null);
   let error = $state<AppError | null>(null);
@@ -62,6 +63,8 @@
     const center = rect.left + rect.width / 2;
     const wrapCenter = wrapRect.left + wrapRect.width / 2;
     side = center > wrapCenter + 8 ? "left" : "right";
+    // 出現在左側時靠視窗最左邊（相對 pane-grid-wrap 換算偏移）
+    leftOffset = 16 - wrapRect.left;
   }
 
   $effect(() => {
@@ -69,6 +72,7 @@
     void previewPath;
     void app.layout;
     void app.sidebarOpen;
+    void app.sidebarWidth;
     void resizeTick;
     computeSide();
   });
@@ -139,6 +143,7 @@
     class="preview-panel"
     class:left={side === "left"}
     class:right={side === "right"}
+    style={side === "left" ? `left: ${leftOffset}px` : undefined}
     aria-label={$t("dialog.previewTitle")}
   >
     <header class="preview-head">

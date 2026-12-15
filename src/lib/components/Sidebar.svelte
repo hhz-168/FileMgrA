@@ -46,13 +46,55 @@
     if (total <= 0) return 0;
     return Math.max(0, Math.min(100, Math.round(((total - available) / total) * 100)));
   }
+
+  let sidebarEl = $state<HTMLElement | null>(null);
+
+  function startResize(event: PointerEvent) {
+    if (event.button !== 0 || !sidebarEl) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const startX = event.clientX;
+    const startWidth = sidebarEl.getBoundingClientRect().width;
+    const onMove = (ev: PointerEvent) => {
+      app.setSidebarWidth(startWidth + (ev.clientX - startX));
+    };
+    const onUp = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
+      document.body.classList.remove("resizing-sidebar");
+    };
+    document.body.classList.add("resizing-sidebar");
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
+  }
 </script>
 
-<aside class="sidebar">
+<aside class="sidebar" bind:this={sidebarEl} style="width: {app.sidebarWidth}px">
+  <div
+    class="sidebar-resizer"
+    role="separator"
+    aria-orientation="vertical"
+    aria-label="調整側邊欄寬度"
+    title="拖拉調整側邊欄寬度"
+    onpointerdown={startResize}
+    ondblclick={() => app.resetSidebarWidth()}
+  ></div>
   <div class="sidebar-scroll">
     <section>
-      <h3>{$t("sidebar.places")}</h3>
-      {#if app.systemDirs}
+      <button
+        type="button"
+        class="section-toggle"
+        aria-expanded={!app.sidebarCollapsed.places}
+        onclick={() => app.toggleSidebarSection("places")}
+      >
+        <span class="chevron" class:collapsed={app.sidebarCollapsed.places}>
+          <Icon name="chevron-down" size={13} />
+        </span>
+        <h3>{$t("sidebar.places")}</h3>
+      </button>
+      {#if !app.sidebarCollapsed.places && app.systemDirs}
         {#each placeDefs as place (place.key)}
           {@const path = app.systemDirs?.[place.key]}
           {#if path}
@@ -73,8 +115,19 @@
 
     {#if app.drives.length > 0}
       <section>
-        <h3>{$t("sidebar.drives")}</h3>
-        {#each app.drives as drive (drive.path)}
+        <button
+          type="button"
+          class="section-toggle"
+          aria-expanded={!app.sidebarCollapsed.drives}
+          onclick={() => app.toggleSidebarSection("drives")}
+        >
+          <span class="chevron" class:collapsed={app.sidebarCollapsed.drives}>
+            <Icon name="chevron-down" size={13} />
+          </span>
+          <h3>{$t("sidebar.drives")}</h3>
+        </button>
+        {#if !app.sidebarCollapsed.drives}
+          {#each app.drives as drive (drive.path)}
           <button
             type="button"
             class="nav-item drive-item"
@@ -103,13 +156,24 @@
               </span>
             </span>
           </button>
-        {/each}
+          {/each}
+        {/if}
       </section>
     {/if}
 
     <section>
       <div class="section-head">
-        <h3>{$t("sidebar.network")}</h3>
+        <button
+          type="button"
+          class="section-toggle"
+          aria-expanded={!app.sidebarCollapsed.network}
+          onclick={() => app.toggleSidebarSection("network")}
+        >
+          <span class="chevron" class:collapsed={app.sidebarCollapsed.network}>
+            <Icon name="chevron-down" size={13} />
+          </span>
+          <h3>{$t("sidebar.network")}</h3>
+        </button>
         <button
           type="button"
           class="icon-btn tiny"
@@ -120,7 +184,9 @@
           <Icon name="plus" size={15} />
         </button>
       </div>
-      {#if app.networkLocations.length === 0}
+      {#if app.sidebarCollapsed.network}
+        <!-- collapsed -->
+      {:else if app.networkLocations.length === 0}
         <div class="empty-hint">{$t("sidebar.noNetwork")}</div>
       {:else}
         {#each app.networkLocations as location (location.id)}
@@ -189,13 +255,48 @@
 
 <style>
   .sidebar {
-    width: 228px;
+    position: relative;
     flex: none;
     background: var(--bg-panel);
     border-right: 1px solid var(--border);
     display: flex;
     flex-direction: column;
     min-height: 0;
+    min-width: 160px;
+    max-width: 520px;
+  }
+
+  .sidebar-resizer {
+    position: absolute;
+    top: 0;
+    right: -4px;
+    bottom: 0;
+    width: 8px;
+    cursor: col-resize;
+    z-index: 10;
+    touch-action: none;
+  }
+
+  .sidebar-resizer::after {
+    content: "";
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 3px;
+    width: 2px;
+    border-radius: 999px;
+    background: transparent;
+    transition: background var(--transition-fast);
+  }
+
+  .sidebar-resizer:hover::after,
+  .sidebar-resizer:active::after {
+    background: color-mix(in srgb, var(--accent) 60%, transparent);
+  }
+
+  :global(body.resizing-sidebar) {
+    cursor: col-resize !important;
+    user-select: none;
   }
 
   .sidebar-scroll {
@@ -223,10 +324,50 @@
     align-items: center;
     justify-content: space-between;
     padding-right: 2px;
+    gap: 4px;
   }
 
-  .section-head h3 {
-    margin-bottom: 6px;
+  .section-toggle {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex: 1;
+    min-width: 0;
+    padding: 4px 6px;
+    margin: 0 0 4px;
+    border-radius: var(--radius-sm);
+    color: var(--text-faint);
+    background: transparent;
+    text-align: left;
+    transition: background var(--transition-fast), color var(--transition-fast);
+  }
+
+  .section-toggle:hover {
+    background: var(--bg-hover);
+    color: var(--text);
+  }
+
+  .section-toggle h3 {
+    margin: 0;
+    padding: 0;
+  }
+
+  .chevron {
+    display: inline-flex;
+    flex: none;
+    transition: transform var(--transition-fast);
+  }
+
+  .chevron.collapsed {
+    transform: rotate(-90deg);
+  }
+
+  .section-head .section-toggle {
+    margin-bottom: 0;
+  }
+
+  .section-head + .network-row {
+    margin-top: 4px;
   }
 
   .nav-item {

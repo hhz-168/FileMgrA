@@ -152,6 +152,8 @@ class AppState {
   activePaneId = $state("pane-1");
   showHidden = $state(false);
   sidebarOpen = $state(true);
+  sidebarWidth = $state(228);
+  sidebarCollapsed = $state<Record<string, boolean>>({});
   viewMode = $state<ViewMode>("list");
   visibleColumns = $state<ColumnKey[]>(["name", "size", "modified"]);
   columnWidths = $state<ColumnWidths>({ ...DEFAULT_COLUMN_WIDTHS });
@@ -217,6 +219,17 @@ class AppState {
     }
     if (typeof saved.showHidden === "boolean") this.showHidden = saved.showHidden;
     if (typeof saved.sidebarOpen === "boolean") this.sidebarOpen = saved.sidebarOpen;
+    if (typeof saved.sidebarWidth === "number") {
+      this.sidebarWidth = Math.max(160, Math.min(520, Math.round(saved.sidebarWidth)));
+    }
+    if (saved.sidebarCollapsed && typeof saved.sidebarCollapsed === "object") {
+      const raw = saved.sidebarCollapsed as Record<string, unknown>;
+      const next: Record<string, boolean> = {};
+      for (const key of ["places", "drives", "network"]) {
+        if (raw[key] === true) next[key] = true;
+      }
+      this.sidebarCollapsed = next;
+    }
     if (saved.viewMode === "list" || saved.viewMode === "grid") {
       this.viewMode = saved.viewMode;
     }
@@ -1347,6 +1360,24 @@ class AppState {
     this.saveSoon();
   }
 
+  setSidebarWidth(width: number) {
+    this.sidebarWidth = Math.max(160, Math.min(520, Math.round(width)));
+    this.saveSoon();
+  }
+
+  resetSidebarWidth() {
+    this.sidebarWidth = 228;
+    this.saveSoon();
+  }
+
+  toggleSidebarSection(key: string) {
+    this.sidebarCollapsed = {
+      ...this.sidebarCollapsed,
+      [key]: !this.sidebarCollapsed[key],
+    };
+    this.saveSoon();
+  }
+
   // ---------- 搜尋 ----------
   async startSearch(tab: PaneTab, query: string) {
     const q = query.trim();
@@ -1858,6 +1889,8 @@ class AppState {
       layout: this.layout,
       showHidden: this.showHidden,
       sidebarOpen: this.sidebarOpen,
+      sidebarWidth: this.sidebarWidth,
+      sidebarCollapsed: this.sidebarCollapsed,
       viewMode: this.viewMode,
       visibleColumns: this.visibleColumns,
       columnWidths: this.columnWidths,
