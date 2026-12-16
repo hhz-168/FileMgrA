@@ -315,6 +315,53 @@
     window.addEventListener("pointercancel", onUp);
   }
 
+  /// 雙擊欄寬分隔線：自動展開欄寬以完整顯示目前清單內容（超過上限仍截斷）
+  function autoFitColumn(key: ColumnKey) {
+    const el = viewport;
+    const ctx = document.createElement("canvas").getContext("2d");
+    if (!el || !ctx) {
+      app.resetColumnWidth(key);
+      app.saveSoon();
+      return;
+    }
+    const family = getComputedStyle(el).fontFamily || "system-ui, sans-serif";
+    const fontSize = key === "name" ? 13 : 12.5;
+    const measure = (text: string, font: string) => {
+      ctx.font = font;
+      return ctx.measureText(text).width;
+    };
+    const bodyFont = `${fontSize}px ${family}`;
+    const headerFont = `600 11.5px ${family}`;
+    let max = measure(columnLabel(key), headerFont) + 22;
+    for (const entry of entries) {
+      let text = "";
+      switch (key) {
+        case "name":
+          text = entry.name;
+          break;
+        case "dir":
+          text = dirname(entry.path);
+          break;
+        case "size":
+          text = entry.isDir ? "—" : formatSize(entry.size);
+          break;
+        case "modified":
+          text = formatDate(entry.modified, app.locale);
+          break;
+        case "type":
+          text = entryTypeLabel(entry);
+          break;
+      }
+      if (!text) continue;
+      const width = measure(text, bodyFont);
+      if (width > max) max = width;
+    }
+    // 名稱欄另外包含圖示與間距（icon 20 + gap 7 + 左右 padding 12 + 保留值）
+    const padding = key === "name" ? 44 : 16;
+    app.setColumnWidth(key, Math.ceil(max) + padding);
+    app.saveSoon();
+  }
+
   // ---------- 拖放（以 pointer 事件實作，跨平台不受 WebView 原生拖放限制） ----------
   function handleRowPointerDown(event: PointerEvent, entry: DirEntryInfo) {
     if (event.button !== 0) return;
@@ -462,7 +509,11 @@
                 aria-label={$t("toolbar.resizeColumnWidth")}
                 title={$t("toolbar.resizeColumnWidth")}
                 onpointerdown={(event) => startColumnResize(event, col)}
-                ondblclick={() => app.resetColumnWidth(col)}
+                ondblclick={(event) => {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  autoFitColumn(col);
+                }}
               ></span>
             </div>
           {/each}
