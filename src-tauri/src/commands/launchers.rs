@@ -39,6 +39,8 @@ const BUILTINS: &[Builtin] = &[
         kind: "editor",
         icon: "code",
         candidates: &[
+            "$LOCALAPPDATA/Programs/Microsoft VS Code/Code.exe",
+            "$PROGRAMFILES/Microsoft VS Code/Code.exe",
             "code",
             "code.cmd",
             "/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code",
@@ -158,7 +160,14 @@ fn find_in_path(program: &str) -> Option<String> {
     let path_var = env::var_os("PATH")?;
     for dir in env::split_paths(&path_var) {
         let candidate = dir.join(program);
-        if candidate.is_file() {
+        // On Windows, an extensionless file (e.g. VS Code's `bin/code` shell
+        // script) is not executable, so only accept it when the name already
+        // carries an extension.
+        #[cfg(windows)]
+        let bare_ok = program.contains('.');
+        #[cfg(not(windows))]
+        let bare_ok = true;
+        if bare_ok && candidate.is_file() {
             return Some(candidate.to_string_lossy().into_owned());
         }
         #[cfg(windows)]
