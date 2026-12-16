@@ -337,6 +337,8 @@
           })}
           {#if tab.search.running}
             · {$t("toolbar.searching")}
+          {:else if tab.search.error}
+            · <span class="search-error">{tab.search.error}</span>
           {:else}
             · {$t("toolbar.searchCount", { values: { total: tab.search.total } })}
           {/if}

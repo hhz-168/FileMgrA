@@ -493,6 +493,9 @@
             {#if tab.search.running}
               <span class="spinner"></span>
               <span>{$t("toolbar.searching")}</span>
+            {:else if tab.search.error}
+              <Icon name="search" size={22} />
+              <span>{tab.search.error}</span>
             {:else}
               <Icon name="search" size={22} />
               <span>{$t("list.noResults")}</span>

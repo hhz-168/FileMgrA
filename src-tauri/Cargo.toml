@@ -31,6 +31,8 @@ tauri-plugin-dialog = "2.9.0"
 tauri-plugin-clipboard-manager = "2.5.0"
 tauri-plugin-drag = "2.2.0"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
+# Windows 無頭搜尋服務（NTFS MFT / USN Journal 索引，首次搜尋時以 UAC 提權啟動）
+filemgr-searchd = { path = "../searchd" }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6.5"

@@ -1033,11 +1033,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "filemgr-searchd"
+version = "0.1.0"
+dependencies = [
+ "regex",
+ "serde",
+ "serde_json",
+ "windows 0.62.2",
+]
+
+[[package]]
 name = "filemgra"
 version = "0.2.0"
 dependencies = [
  "base64 0.23.1",
  "block2",
+ "filemgr-searchd",
  "image",
  "md-5",
  "notify",
