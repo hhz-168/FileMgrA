@@ -9,7 +9,13 @@ const NETWORK_FILE: &str = "network.json";
 
 #[tauri::command]
 pub fn list_network_locations(app: AppHandle) -> Vec<NetworkLocation> {
-    read_json::<Vec<NetworkLocation>>(&app, NETWORK_FILE)
+    let list = read_json::<Vec<NetworkLocation>>(&app, NETWORK_FILE);
+    for location in &list {
+        if location.kind.eq_ignore_ascii_case("sftp") {
+            crate::commands::sftp::register_location(location);
+        }
+    }
+    list
 }
 
 #[tauri::command]
@@ -18,8 +24,8 @@ pub fn save_network_location(
     input: NetworkLocationInput,
 ) -> AppResult<NetworkLocation> {
     let kind = input.kind.trim().to_lowercase();
-    if kind != "smb" && kind != "webdav" {
-        return Err(AppError::new("INVALID_INPUT", "kind must be smb or webdav"));
+    if kind != "smb" && kind != "webdav" && kind != "sftp" {
+        return Err(AppError::new("INVALID_INPUT", "kind must be smb, webdav or sftp"));
     }
     let address = input
         .address
@@ -39,6 +45,11 @@ pub fn save_network_location(
         .filter(|u| !u.is_empty());
 
     let mut list: Vec<NetworkLocation> = read_json(&app, NETWORK_FILE);
+    let old_location = input
+        .id
+        .as_deref()
+        .and_then(|id| list.iter().find(|item| item.id == id))
+        .cloned();
     let saved = if let Some(id) = input.id.filter(|id| !id.trim().is_empty()) {
         if let Some(existing) = list.iter_mut().find(|item| item.id == id) {
             existing.name = name;
@@ -77,12 +88,21 @@ pub fn save_network_location(
         loc
     };
     write_json(&app, NETWORK_FILE, &list)?;
+    if let Some(old) = old_location {
+        crate::commands::sftp::unregister_location(&old);
+    }
+    if saved.kind == "sftp" {
+        crate::commands::sftp::register_location(&saved);
+    }
     Ok(saved)
 }
 
 #[tauri::command]
 pub fn delete_network_location(app: AppHandle, id: String) -> AppResult<()> {
     let mut list: Vec<NetworkLocation> = read_json(&app, NETWORK_FILE);
+    if let Some(old) = list.iter().find(|item| item.id == id).cloned() {
+        crate::commands::sftp::unregister_location(&old);
+    }
     let before = list.len();
     list.retain(|item| item.id != id);
     if list.len() == before {
@@ -508,7 +528,12 @@ fn mount_impl(_app: &AppHandle, location: &NetworkLocation) -> AppResult<String>
 pub async fn mount_network_location(
     app: AppHandle,
     location: NetworkLocation,
+    password: Option<String>,
 ) -> AppResult<String> {
+    if location.kind.eq_ignore_ascii_case("sftp") {
+        return crate::commands::sftp::mount(&location, password).await;
+    }
+    let _ = password;
     tauri::async_runtime::spawn_blocking(move || mount_impl(&app, &location))
         .await
         .map_err(|err| AppError::new("TASK_ERROR", err.to_string()))?
@@ -519,6 +544,9 @@ pub async fn unmount_network_location(
     location: NetworkLocation,
     mount_path: String,
 ) -> AppResult<()> {
+    if location.kind.eq_ignore_ascii_case("sftp") {
+        return crate::commands::sftp::unmount(&location).await;
+    }
     tauri::async_runtime::spawn_blocking(move || {
         #[cfg(target_os = "macos")]
         {

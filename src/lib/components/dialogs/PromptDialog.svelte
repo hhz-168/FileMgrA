@@ -9,11 +9,13 @@
     initial,
     placeholder,
     confirmLabel,
+    password = false,
   }: {
     title: string;
     initial: string;
     placeholder?: string;
     confirmLabel?: string;
+    password?: boolean;
   } = $props();
 
   let value = $state(untrack(() => initial));
@@ -22,9 +24,13 @@
   $effect(() => {
     if (input) {
       input.focus();
-      const dot = initial.lastIndexOf(".");
-      if (dot > 0) input.setSelectionRange(0, dot);
-      else input.select();
+      if (password) {
+        input.select();
+      } else {
+        const dot = initial.lastIndexOf(".");
+        if (dot > 0) input.setSelectionRange(0, dot);
+        else input.select();
+      }
     }
   });
 
@@ -34,6 +40,11 @@
   }
 
   function submitValue() {
+    if (password) {
+      if (!value) return;
+      app.resolvePrompt(value);
+      return;
+    }
     const trimmed = value.trim();
     if (!trimmed) return;
     app.resolvePrompt(trimmed);
@@ -43,12 +54,14 @@
 <Modal {title} onClose={() => app.resolvePrompt(null)} width="420px">
   <form onsubmit={submit}>
     <div class="form-field">
-      <label class="field-label" for="prompt-input">{$t("dialog.namePlaceholder")}</label>
+      <label class="field-label" for="prompt-input">
+        {password ? $t("dialog.passwordLabel") : $t("dialog.namePlaceholder")}
+      </label>
       <input
         id="prompt-input"
         bind:this={input}
         class="text-input"
-        type="text"
+        type={password ? "password" : "text"}
         bind:value
         {placeholder}
         spellcheck="false"

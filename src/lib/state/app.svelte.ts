@@ -218,6 +218,8 @@ class AppState {
   mountedNetworks = $state<Record<string, string>>({});
   networkStatus = $state<Record<string, NetworkStatus>>({});
   offlineNetRoots = $state<Record<string, true>>({});
+  /// SFTP 登入密碼只暫存在記憶體中（不寫入設定檔）
+  private sessionPasswords: Record<string, string> = {};
   clipboard = $state<ClipboardState | null>(null);
   toasts = $state<Toast[]>([]);
   operations = $state<Operation[]>([]);
@@ -1080,6 +1082,14 @@ class AppState {
     for (const p of paths) {
       if (this.blockIfOffline(p)) return;
     }
+    // SFTP 沒有本機回收桶，全部都在 SFTP 時改採永久刪除（仍會跳出確認）
+    if (
+      !permanent &&
+      paths.length > 0 &&
+      paths.every((p) => p.toLowerCase().startsWith("sftp://"))
+    ) {
+      permanent = true;
+    }
     const ok = await this.confirm({
       title: t(permanent ? "dialog.deletePermanentTitle" : "dialog.deleteTitle"),
       message: t(permanent ? "dialog.deletePermanentMessage" : "dialog.deleteMessage", {
@@ -1679,18 +1689,48 @@ class AppState {
     }
   }
 
-  async mountNetwork(location: NetworkLocation, navigate = true) {
+  async mountNetwork(location: NetworkLocation, navigate = true, password?: string) {
     this.networkStatus = { ...this.networkStatus, [location.id]: "connecting" };
     try {
-      const mountPath = await withTimeout(
-        api.mountNetworkLocation(location),
-        NETWORK_LOAD_TIMEOUT_MS,
-        () => ({
-          code: "NETWORK_OFFLINE",
-          message: `network location timed out: ${location.address}`,
-          params: { path: location.address },
-        })
-      );
+      let pw = password ?? this.sessionPasswords[location.id];
+      if (pw) this.sessionPasswords[location.id] = pw;
+      let mountPath: string | null = null;
+      for (let attempt = 0; attempt < 3; attempt++) {
+        try {
+          mountPath = await withTimeout(
+            api.mountNetworkLocation(location, pw ?? null),
+            NETWORK_LOAD_TIMEOUT_MS,
+            () => ({
+              code: "NETWORK_OFFLINE",
+              message: `network location timed out: ${location.address}`,
+              params: { path: location.address },
+            })
+          );
+          break;
+        } catch (err) {
+          const appErr = toAppError(err);
+          const authError =
+            location.kind === "sftp" &&
+            (appErr.code === "AUTH_REQUIRED" || appErr.code === "AUTH_FAILED");
+          if (!authError || attempt >= 2) throw err;
+          this.networkStatus = { ...this.networkStatus, [location.id]: "connecting" };
+          const entered = await this.prompt({
+            title: t(
+              appErr.code === "AUTH_FAILED"
+                ? "dialog.sftpAuthFailedTitle"
+                : "dialog.sftpPasswordTitle"
+            ),
+            initial: "",
+            placeholder: t("dialog.sftpPasswordPlaceholder", { user: location.name }),
+            confirmLabel: t("dialog.networkConnect"),
+            password: true,
+          });
+          if (!entered) throw err;
+          pw = entered;
+          this.sessionPasswords[location.id] = entered;
+        }
+      }
+      if (!mountPath) throw new Error("mount failed");
       this.mountedNetworks = { ...this.mountedNetworks, [location.id]: mountPath };
       this.networkStatus = { ...this.networkStatus, [location.id]: "connected" };
       this.clearOfflineRootsFor(mountPath);
@@ -1702,6 +1742,18 @@ class AppState {
       this.scheduleNetworkRecovery();
       return mountPath;
     } catch (err) {
+      const appErr = toAppError(err);
+      const authError =
+        location.kind === "sftp" &&
+        (appErr.code === "AUTH_REQUIRED" || appErr.code === "AUTH_FAILED");
+      if (authError) {
+        delete this.sessionPasswords[location.id];
+        const nextStatus = { ...this.networkStatus };
+        delete nextStatus[location.id];
+        this.networkStatus = nextStatus;
+        this.errorToast(err);
+        return null;
+      }
       this.networkStatus = { ...this.networkStatus, [location.id]: "offline" };
       const root = networkRoot(location.address);
       if (root) this.addOfflineRoot(root);
@@ -1851,7 +1903,7 @@ class AppState {
           if (!mountPath) {
             if (!location) continue;
             mountPath = await withTimeout(
-              api.mountNetworkLocation(location),
+              api.mountNetworkLocation(location, this.sessionPasswords[id] ?? null),
               NETWORK_PROBE_TIMEOUT_MS,
               () => ({ code: "NETWORK_OFFLINE", message: "probe timeout" })
             );
@@ -2254,7 +2306,13 @@ class AppState {
     resolver?.(value);
   }
 
-  prompt(opts: { title: string; initial: string; placeholder?: string; confirmLabel?: string }) {
+  prompt(opts: {
+    title: string;
+    initial: string;
+    placeholder?: string;
+    confirmLabel?: string;
+    password?: boolean;
+  }) {
     return new Promise<string | null>((resolve) => {
       this.settlePendingDialogs();
       this.promptResolver = resolve;

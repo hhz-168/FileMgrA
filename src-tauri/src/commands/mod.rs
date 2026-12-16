@@ -5,6 +5,7 @@ pub mod launchers;
 pub mod network;
 pub mod preview;
 pub mod search;
+pub mod sftp;
 pub mod shell_menu;
 pub mod system;
 pub mod watcher;

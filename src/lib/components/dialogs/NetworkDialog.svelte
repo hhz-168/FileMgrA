@@ -7,7 +7,7 @@
 
   let { editing }: { editing: NetworkLocation | null } = $props();
 
-  let kind = $state<"smb" | "webdav">(untrack(() => editing?.kind ?? "smb"));
+  let kind = $state<"smb" | "webdav" | "sftp">(untrack(() => editing?.kind ?? "smb"));
   let name = $state(untrack(() => editing?.name ?? ""));
   let address = $state(untrack(() => editing?.address ?? ""));
   let username = $state(untrack(() => editing?.username ?? ""));
@@ -45,6 +45,7 @@
       <select id="network-kind" class="text-input" bind:value={kind}>
         <option value="smb">{$t("dialog.networkSmb")}</option>
         <option value="webdav">{$t("dialog.networkWebdav")}</option>
+        <option value="sftp">{$t("dialog.networkSftp")}</option>
       </select>
     </div>
     <div class="form-field">
@@ -69,7 +70,9 @@
         bind:value={address}
         placeholder={kind === "smb"
           ? $t("dialog.networkSmbPlaceholder")
-          : $t("dialog.networkWebdavPlaceholder")}
+          : kind === "sftp"
+            ? $t("dialog.networkSftpPlaceholder")
+            : $t("dialog.networkWebdavPlaceholder")}
         spellcheck="false"
         autocomplete="off"
       />

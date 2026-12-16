@@ -205,7 +205,27 @@ fn compare_blocking(path_a: String, path_b: String) -> AppResult<CompareResult> 
 
 #[tauri::command]
 pub async fn compare_files(path_a: String, path_b: String) -> AppResult<CompareResult> {
-    tauri::async_runtime::spawn_blocking(move || compare_blocking(path_a, path_b))
+    let mut a = path_a;
+    let mut b = path_b;
+    if crate::commands::sftp::is_sftp_path(&a) {
+        if let Ok(Some(true)) = crate::commands::sftp::is_remote_dir(&a).await {
+            return Err(AppError::new("INVALID_INPUT", "cannot compare directories"));
+        }
+        a = crate::commands::sftp::materialize_local(&a)
+            .await?
+            .to_string_lossy()
+            .into_owned();
+    }
+    if crate::commands::sftp::is_sftp_path(&b) {
+        if let Ok(Some(true)) = crate::commands::sftp::is_remote_dir(&b).await {
+            return Err(AppError::new("INVALID_INPUT", "cannot compare directories"));
+        }
+        b = crate::commands::sftp::materialize_local(&b)
+            .await?
+            .to_string_lossy()
+            .into_owned();
+    }
+    tauri::async_runtime::spawn_blocking(move || compare_blocking(a, b))
         .await
         .map_err(|err| AppError::new("TASK_ERROR", err.to_string()))?
 }

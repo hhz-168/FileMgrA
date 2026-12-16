@@ -52,6 +52,9 @@ fn unc_share_parent(path: &Path) -> Option<String> {
 
 #[tauri::command]
 pub async fn list_dir(path: String, fields: Option<ListFields>) -> AppResult<DirListing> {
+    if crate::commands::sftp::is_sftp_path(&path) {
+        return crate::commands::sftp::list_dir(&path, fields).await;
+    }
     // 放到背景執行緒：中斷的 SMB/UNC 路徑可能讓 read_dir / NetShareEnum 阻塞數十秒，
     // 不可佔用 Tauri 主執行緒或 async 執行緒，否則整個視窗會停住。
     tauri::async_runtime::spawn_blocking(move || list_dir_blocking(path, fields))
@@ -129,6 +132,10 @@ fn list_dir_blocking(path: String, fields: Option<ListFields>) -> AppResult<DirL
 
 #[tauri::command]
 pub async fn mkdir(parent: String, name: String) -> AppResult<String> {
+    validate_name(&name)?;
+    if crate::commands::sftp::is_sftp_path(&parent) {
+        return crate::commands::sftp::mkdir(&parent, &name).await;
+    }
     tauri::async_runtime::spawn_blocking(move || {
         validate_name(&name)?;
         let dir = PathBuf::from(&parent).join(&name);
@@ -145,6 +152,10 @@ pub async fn mkdir(parent: String, name: String) -> AppResult<String> {
 
 #[tauri::command]
 pub async fn rename(path: String, new_name: String) -> AppResult<String> {
+    validate_name(&new_name)?;
+    if crate::commands::sftp::is_sftp_path(&path) {
+        return crate::commands::sftp::rename(&path, &new_name).await;
+    }
     tauri::async_runtime::spawn_blocking(move || {
         validate_name(&new_name)?;
         let src = PathBuf::from(&path);
@@ -182,6 +193,28 @@ fn remove_any(path: &Path) -> AppResult<()> {
 
 #[tauri::command]
 pub async fn delete_to_trash(paths: Vec<String>) -> AppResult<OpResult> {
+    if paths.iter().any(|p| crate::commands::sftp::is_sftp_path(p)) {
+        let mut result = OpResult::default();
+        for path in paths {
+            if crate::commands::sftp::is_sftp_path(&path) {
+                result.failed.push(Failure {
+                    path,
+                    code: "TRASH_FAILED".into(),
+                    message: "SFTP 檔案不支援移至回收桶，請使用永久刪除".into(),
+                });
+                continue;
+            }
+            match trash::delete(&path) {
+                Ok(()) => result.succeeded.push(path),
+                Err(err) => result.failed.push(Failure {
+                    path,
+                    code: "TRASH_FAILED".into(),
+                    message: err.to_string(),
+                }),
+            }
+        }
+        return Ok(result);
+    }
     tauri::async_runtime::spawn_blocking(move || {
         let mut result = OpResult::default();
         for path in paths {
@@ -205,6 +238,25 @@ pub async fn delete_to_trash(paths: Vec<String>) -> AppResult<OpResult> {
 
 #[tauri::command]
 pub async fn delete_permanent(paths: Vec<String>) -> AppResult<OpResult> {
+    if paths.iter().any(|p| crate::commands::sftp::is_sftp_path(p)) {
+        let mut result = OpResult::default();
+        for path in paths {
+            let outcome = if crate::commands::sftp::is_sftp_path(&path) {
+                crate::commands::sftp::remove_any(&path).await
+            } else {
+                remove_any(&PathBuf::from(&path))
+            };
+            match outcome {
+                Ok(()) => result.succeeded.push(path),
+                Err(err) => result.failed.push(Failure {
+                    path,
+                    code: err.code,
+                    message: err.message,
+                }),
+            }
+        }
+        return Ok(result);
+    }
     tauri::async_runtime::spawn_blocking(move || {
         let mut result = OpResult::default();
         for path in paths {
@@ -224,22 +276,24 @@ pub async fn delete_permanent(paths: Vec<String>) -> AppResult<OpResult> {
     .map_err(|err| AppError::new("TASK_ERROR", err.to_string()))?
 }
 
-#[tauri::command(async)]
-pub fn check_conflicts(sources: Vec<String>, dest_dir: String) -> AppResult<Vec<ConflictInfo>> {
+#[tauri::command]
+pub async fn check_conflicts(sources: Vec<String>, dest_dir: String) -> AppResult<Vec<ConflictInfo>> {
+    if crate::commands::sftp::is_sftp_path(&dest_dir) {
+        return crate::commands::sftp::check_conflicts(&sources, &dest_dir).await;
+    }
     let dest_dir = PathBuf::from(&dest_dir);
     let mut conflicts = Vec::new();
     for source in sources {
-        let src = PathBuf::from(&source);
-        let Some(name) = src.file_name() else {
+        let Some(name) = crate::commands::sftp::name_of(&source) else {
             continue;
         };
-        let dest = dest_dir.join(name);
+        let dest = dest_dir.join(&name);
         if fs::symlink_metadata(&dest).is_ok() {
             let is_dir = fs::symlink_metadata(&dest)
                 .map(|m| m.is_dir())
                 .unwrap_or(false);
             conflicts.push(ConflictInfo {
-                name: name.to_string_lossy().into_owned(),
+                name,
                 dest_path: dest.to_string_lossy().into_owned(),
                 is_dir,
             });
@@ -759,6 +813,22 @@ pub async fn copy_files(
     dest_dir: String,
     policy: String,
 ) -> AppResult<OpResult> {
+    if sources
+        .iter()
+        .any(|p| crate::commands::sftp::is_sftp_path(p))
+        || crate::commands::sftp::is_sftp_path(&dest_dir)
+    {
+        return crate::commands::sftp::transfer(
+            app,
+            state.cancels.clone(),
+            op_id,
+            "copy",
+            sources,
+            dest_dir,
+            policy,
+        )
+        .await;
+    }
     let cancels = state.cancels.clone();
     run_operation(app, cancels, op_id, "copy", sources, dest_dir, policy).await
 }
@@ -772,6 +842,22 @@ pub async fn move_files(
     dest_dir: String,
     policy: String,
 ) -> AppResult<OpResult> {
+    if sources
+        .iter()
+        .any(|p| crate::commands::sftp::is_sftp_path(p))
+        || crate::commands::sftp::is_sftp_path(&dest_dir)
+    {
+        return crate::commands::sftp::transfer(
+            app,
+            state.cancels.clone(),
+            op_id,
+            "move",
+            sources,
+            dest_dir,
+            policy,
+        )
+        .await;
+    }
     let cancels = state.cancels.clone();
     run_operation(app, cancels, op_id, "move", sources, dest_dir, policy).await
 }

@@ -1,4 +1,4 @@
-use crate::error::AppResult;
+use crate::error::{AppError, AppResult};
 use crate::models::{DirEntryInfo, SearchBatch, SearchDone, SearchOptions};
 use crate::util::make_entry;
 use std::collections::HashMap;
@@ -71,6 +71,12 @@ pub fn search_files(
     query: String,
     options: SearchOptions,
 ) -> AppResult<()> {
+    if crate::commands::sftp::is_sftp_path(&root) {
+        return Err(AppError::new(
+            "NOT_SUPPORTED",
+            "SFTP 遠端位置不支援搜尋，請切換到本機目錄",
+        ));
+    }
     let cancel = Arc::new(AtomicBool::new(false));
     state
         .cancels

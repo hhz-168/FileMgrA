@@ -112,6 +112,9 @@ pub async fn disk_space(path: String) -> AppResult<DiskSpace> {
 
 #[tauri::command]
 pub async fn get_file_info(path: String) -> AppResult<FileInfo> {
+    if crate::commands::sftp::is_sftp_path(&path) {
+        return crate::commands::sftp::get_file_info(&path).await;
+    }
     tauri::async_runtime::spawn_blocking(move || {
         let p = PathBuf::from(&path);
         let link_meta = std::fs::symlink_metadata(&p).map_err(|err| AppError::from_io(&err, Some(&p)))?;
@@ -196,6 +199,9 @@ fn collect_dir_stats(dir: &Path, stats: &mut DirStats) {
 /// 遞迴統計目錄內的檔案數、子資料夾數與總容量
 #[tauri::command]
 pub async fn dir_stats(path: String) -> AppResult<DirStats> {
+    if crate::commands::sftp::is_sftp_path(&path) {
+        return crate::commands::sftp::dir_stats(&path).await;
+    }
     tauri::async_runtime::spawn_blocking(move || {
         let p = PathBuf::from(&path);
         // 與 get_file_info 一致：最上層若為指向目錄的符號連結，跟隨至目標目錄統計

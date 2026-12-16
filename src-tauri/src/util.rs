@@ -20,6 +20,9 @@ pub fn is_network_path(path: &str) -> bool {
     if trimmed.starts_with("\\\\") || trimmed.starts_with("//") {
         return true;
     }
+    if trimmed.to_ascii_lowercase().starts_with("sftp://") {
+        return true;
+    }
     #[cfg(windows)]
     {
         use windows::Win32::Storage::FileSystem::GetDriveTypeW;

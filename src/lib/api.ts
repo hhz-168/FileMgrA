@@ -76,8 +76,8 @@ export const api = {
   saveNetworkLocation: (input: NetworkLocationInput) =>
     invoke<NetworkLocation>("save_network_location", { input }),
   deleteNetworkLocation: (id: string) => invoke<void>("delete_network_location", { id }),
-  mountNetworkLocation: (location: NetworkLocation) =>
-    invoke<string>("mount_network_location", { location }),
+  mountNetworkLocation: (location: NetworkLocation, password?: string | null) =>
+    invoke<string>("mount_network_location", { location, password: password ?? null }),
   unmountNetworkLocation: (location: NetworkLocation, mountPath: string) =>
     invoke<void>("unmount_network_location", { location, mountPath }),
 

@@ -33,6 +33,10 @@ tauri-plugin-drag = "2.2.0"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
 # Windows 無頭搜尋服務（NTFS MFT / USN Journal 索引，首次搜尋時以 UAC 提權啟動）
 filemgr-searchd = { path = "../searchd" }
+# SFTP 網路位置（純 Rust SSH/SFTP 客戶端，不依賴外部掛載工具）
+russh = { version = "0.66", default-features = false, features = ["ring", "flate2", "cipher-aes-cbc", "cipher-aes-ctr", "cipher-aes-gcm", "kex-dh", "kex-ecdh", "key-ecdsa", "key-rsa", "key-encryption", "hash-sha1"] }
+russh-sftp = "4.0"
+tokio = { version = "1", features = ["rt", "time", "net", "io-util", "sync"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6.5"

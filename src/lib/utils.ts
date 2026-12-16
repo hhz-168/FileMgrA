@@ -44,17 +44,19 @@ export function dirname(path: string): string {
   return cleaned.slice(0, index);
 }
 
-/// 是否為網路路徑（UNC `\\host\...` 或 `smb://...`）
+/// 是否為網路路徑（UNC `\\host\...`、`smb://...`、`sftp://...`）
 export function isNetworkPath(path: string): boolean {
   const trimmed = path.trimStart();
+  const lower = trimmed.toLowerCase();
   return (
     trimmed.startsWith("\\\\") ||
     trimmed.startsWith("//") ||
-    trimmed.toLowerCase().startsWith("smb://")
+    lower.startsWith("smb://") ||
+    lower.startsWith("sftp://")
   );
 }
 
-/// 網路路徑的根（UNC 取 `\\host\share` 或 `\\host`；磁碟路徑取 `C:`）
+/// 網路路徑的根（UNC 取 `\\host\share` 或 `\\host`；磁碟路徑取 `C:`；URL 取 scheme://authority）
 export function networkRoot(path: string): string {
   const trimmed = path.trim();
   if (trimmed.startsWith("\\\\") || trimmed.startsWith("//")) {
@@ -64,6 +66,10 @@ export function networkRoot(path: string): string {
     if (parts.length === 1) return `\\\\${parts[0]}`;
     return `\\\\${parts[0]}\\${parts[1]}`;
   }
+  const sftp = /^(sftp:\/\/[^/]+)/i.exec(trimmed);
+  if (sftp) return `${sftp[1]}/`;
+  const smb = /^(smb:\/\/[^/]+)/i.exec(trimmed);
+  if (smb) return smb[1];
   const drive = /^([A-Za-z]:)/.exec(trimmed);
   return drive ? drive[1].toUpperCase() : "";
 }
@@ -82,6 +88,20 @@ export function isPathUnder(path: string, root: string): boolean {
 export function splitPath(path: string): { name: string; path: string }[] {
   if (!path) return [];
   const segments: { name: string; path: string }[] = [];
+  if (/^sftp:\/\//i.test(path)) {
+    const rest = path.slice("sftp://".length);
+    const slash = rest.indexOf("/");
+    const authority = slash === -1 ? rest : rest.slice(0, slash);
+    const root = `sftp://${authority}`;
+    segments.push({ name: authority, path: `${root}/` });
+    let current = root;
+    const parts = (slash === -1 ? "" : rest.slice(slash + 1)).split("/").filter(Boolean);
+    for (const part of parts) {
+      current = `${current}/${part}`;
+      segments.push({ name: part, path: current });
+    }
+    return segments;
+  }
   const isWindows = /^[A-Za-z]:[\\/]/.test(path) || path.startsWith("\\\\");
   if (isWindows) {
     if (path.startsWith("\\\\")) {

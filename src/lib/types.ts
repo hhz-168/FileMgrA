@@ -149,7 +149,7 @@ export type LauncherInput = {
 export type NetworkLocation = {
   id: string;
   name: string;
-  kind: "smb" | "webdav";
+  kind: "smb" | "webdav" | "sftp";
   address: string;
   username?: string | null;
 };
@@ -157,7 +157,7 @@ export type NetworkLocation = {
 export type NetworkLocationInput = {
   id?: string | null;
   name: string;
-  kind: "smb" | "webdav";
+  kind: "smb" | "webdav" | "sftp";
   address: string;
   username?: string | null;
 };
@@ -300,7 +300,14 @@ export type MenuItem =
 
 export type DialogState =
   | { type: "confirm"; title: string; message: string; confirmLabel?: string; danger?: boolean }
-  | { type: "prompt"; title: string; initial: string; placeholder?: string; confirmLabel?: string }
+  | {
+      type: "prompt";
+      title: string;
+      initial: string;
+      placeholder?: string;
+      confirmLabel?: string;
+      password?: boolean;
+    }
   | { type: "properties"; path: string }
   | { type: "launchers" }
   | { type: "network"; editing: NetworkLocation | null }

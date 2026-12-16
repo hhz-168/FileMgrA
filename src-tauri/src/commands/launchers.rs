@@ -476,6 +476,12 @@ fn spawn_program(program: &str, args: &[String], cwd: Option<&Path>) -> AppResul
 
 #[tauri::command]
 pub fn open_in_terminal(dir: String) -> AppResult<()> {
+    if crate::commands::sftp::is_sftp_path(&dir) {
+        return Err(AppError::new(
+            "NOT_SUPPORTED",
+            "無法在遠端 SFTP 位置開啟終端機",
+        ));
+    }
     let path = PathBuf::from(&dir);
     let target = if path.is_dir() {
         path
@@ -555,12 +561,7 @@ pub fn open_in_terminal(dir: String) -> AppResult<()> {
     }
 }
 
-#[tauri::command]
-pub fn open_with_launcher(
-    app: AppHandle,
-    launcher_id: String,
-    paths: Vec<String>,
-) -> AppResult<()> {
+fn open_with_launcher_impl(app: AppHandle, launcher_id: String, paths: Vec<String>) -> AppResult<()> {
     if paths.is_empty() {
         return Err(AppError::new("INVALID_INPUT", "no paths"));
     }
@@ -591,14 +592,70 @@ pub fn open_with_launcher(
 }
 
 #[tauri::command]
-pub fn open_default(app: AppHandle, path: String) -> AppResult<()> {
+pub async fn open_with_launcher(
+    app: AppHandle,
+    launcher_id: String,
+    paths: Vec<String>,
+) -> AppResult<()> {
+    if paths.iter().any(|p| crate::commands::sftp::is_sftp_path(p)) {
+        if paths
+            .iter()
+            .any(|p| crate::commands::sftp::is_sftp_path(p) && p.ends_with('/'))
+        {
+            return Err(AppError::new(
+                "NOT_SUPPORTED",
+                "無法以外部程式開啟遠端資料夾",
+            ));
+        }
+        let mut local_paths: Vec<String> = Vec::with_capacity(paths.len());
+        for path in &paths {
+            if crate::commands::sftp::is_sftp_path(path) {
+                if let Ok(Some(true)) = crate::commands::sftp::is_remote_dir(path).await {
+                    return Err(AppError::new(
+                        "NOT_SUPPORTED",
+                        "無法以外部程式開啟遠端資料夾",
+                    ));
+                }
+                let local = crate::commands::sftp::materialize_local(path).await?;
+                local_paths.push(local.to_string_lossy().into_owned());
+            } else {
+                local_paths.push(path.clone());
+            }
+        }
+        return open_with_launcher_impl(app, launcher_id, local_paths);
+    }
+    open_with_launcher_impl(app, launcher_id, paths)
+}
+
+#[tauri::command]
+pub async fn open_default(app: AppHandle, path: String) -> AppResult<()> {
+    let open_path = if crate::commands::sftp::is_sftp_path(&path) {
+        if let Ok(Some(true)) = crate::commands::sftp::is_remote_dir(&path).await {
+            return Err(AppError::new(
+                "NOT_SUPPORTED",
+                "無法以預設程式開啟遠端資料夾",
+            ));
+        }
+        crate::commands::sftp::materialize_local(&path)
+            .await?
+            .to_string_lossy()
+            .into_owned()
+    } else {
+        path
+    };
     app.opener()
-        .open_path(path, None::<&str>)
+        .open_path(open_path, None::<&str>)
         .map_err(|err| AppError::new("OPEN_FAILED", err.to_string()))
 }
 
 #[tauri::command]
 pub fn reveal_in_file_manager(app: AppHandle, path: String) -> AppResult<()> {
+    if crate::commands::sftp::is_sftp_path(&path) {
+        return Err(AppError::new(
+            "NOT_SUPPORTED",
+            "無法在系統檔案總管中顯示遠端檔案",
+        ));
+    }
     app.opener()
         .reveal_item_in_dir(path)
         .map_err(|err| AppError::new("OPEN_FAILED", err.to_string()))

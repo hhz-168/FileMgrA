@@ -26,6 +26,7 @@
       initial={app.dialog.initial}
       placeholder={app.dialog.placeholder}
       confirmLabel={app.dialog.confirmLabel}
+      password={app.dialog.password}
     />
   {:else if app.dialog.type === "conflict"}
     <ConflictDialog

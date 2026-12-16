@@ -91,6 +91,13 @@ fn fallback_thumbnail(path: &Path, max_side: u32) -> Option<Vec<u8>> {
     encode_rgb_jpeg(&thumb)
 }
 
+/// 由記憶體中的圖片位元組產生縮圖（SFTP／遠端預覽用）
+fn fallback_thumbnail_bytes(bytes: &[u8], max_side: u32) -> Option<Vec<u8>> {
+    let img = image::load_from_memory(bytes).ok()?;
+    let thumb = img.thumbnail(max_side, max_side).to_rgb8();
+    encode_rgb_jpeg(&thumb)
+}
+
 // ============================================================================
 // macOS：ImageIO（圖片，支援 HEIC/RAW、EXIF 方向）+ QuickLook（影片/PDF/Office）
 // ============================================================================
@@ -608,6 +615,66 @@ fn maybe_prune_thumb_cache(cache_file: &Path) {
 
 #[tauri::command]
 pub async fn read_preview(path: String, max_side: Option<u32>) -> AppResult<PreviewData> {
+    if crate::commands::sftp::is_sftp_path(&path) {
+        let info = crate::commands::sftp::get_file_info(&path).await?;
+        if info.is_dir {
+            return Ok(PreviewData {
+                kind: "none".into(),
+                content: None,
+                data_url: None,
+                size: 0,
+                truncated: false,
+            });
+        }
+        let ext = info.extension.unwrap_or_default();
+        let size = info.size;
+        if is_image_ext(&ext) {
+            let side = max_side.unwrap_or(900).clamp(64, 2048);
+            if size <= 64 * 1024 * 1024 {
+                let bytes = crate::commands::sftp::read_file_bytes(&path, 64 * 1024 * 1024).await?;
+                if let Some(thumb) = fallback_thumbnail_bytes(&bytes, side) {
+                    return Ok(PreviewData {
+                        kind: "image".into(),
+                        content: None,
+                        data_url: Some(jpeg_data_url(&thumb)),
+                        size,
+                        truncated: false,
+                    });
+                }
+            }
+        }
+        if TEXT_EXTS.contains(&ext.as_str()) || size <= 64 * 1024 {
+            let buf = crate::commands::sftp::read_file_bytes(&path, MAX_TEXT).await?;
+            if !buf.contains(&0) {
+                let truncated = size > MAX_TEXT;
+                let text = match String::from_utf8(buf) {
+                    Ok(text) => Some(text),
+                    Err(err) if truncated && err.utf8_error().error_len().is_none() => {
+                        let valid = err.utf8_error().valid_up_to();
+                        let bytes = err.into_bytes();
+                        String::from_utf8(bytes[..valid].to_vec()).ok()
+                    }
+                    Err(_) => None,
+                };
+                if let Some(text) = text {
+                    return Ok(PreviewData {
+                        kind: "text".into(),
+                        content: Some(text),
+                        data_url: None,
+                        size,
+                        truncated,
+                    });
+                }
+            }
+        }
+        return Ok(PreviewData {
+            kind: "none".into(),
+            content: None,
+            data_url: None,
+            size,
+            truncated: false,
+        });
+    }
     tauri::async_runtime::spawn_blocking(move || {
         let p = PathBuf::from(&path);
         let meta = fs::metadata(&p).map_err(|err| AppError::from_io(&err, Some(&p)))?;
@@ -683,6 +750,15 @@ pub async fn get_thumbnail(
     path: String,
     size: Option<u32>,
 ) -> AppResult<Option<String>> {
+    if crate::commands::sftp::is_sftp_path(&path) {
+        let side = size.unwrap_or(96).clamp(32, 512);
+        let info = crate::commands::sftp::get_file_info(&path).await?;
+        if info.is_dir || info.size > 64 * 1024 * 1024 {
+            return Ok(None);
+        }
+        let bytes = crate::commands::sftp::read_file_bytes(&path, 64 * 1024 * 1024).await?;
+        return Ok(fallback_thumbnail_bytes(&bytes, side).map(|b| jpeg_data_url(&b)));
+    }
     tauri::async_runtime::spawn_blocking(move || {
         let p = PathBuf::from(&path);
         let side = size.unwrap_or(96).clamp(32, 512);
