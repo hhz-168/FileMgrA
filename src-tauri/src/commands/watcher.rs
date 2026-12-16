@@ -26,6 +26,11 @@ pub struct WatchState {
 
 #[tauri::command]
 pub fn watch_dir(app: AppHandle, state: State<'_, WatchState>, path: String) -> AppResult<()> {
+    // 網路位置（SMB/UNC）不掛監控：網路中斷時 ReadDirectoryChangesW 可能長時間阻塞，
+    // 且遠端變更通知不可靠；改由使用者重新整理或重新連線時更新。
+    if crate::util::is_network_path(&path) {
+        return Ok(());
+    }
     let mut map = state.watchers.lock().unwrap();
     if let Some(entry) = map.get_mut(&path) {
         entry.refs += 1;
@@ -83,6 +88,9 @@ pub fn watch_dir(app: AppHandle, state: State<'_, WatchState>, path: String) -> 
 
 #[tauri::command]
 pub fn unwatch_dir(state: State<'_, WatchState>, path: String) {
+    if crate::util::is_network_path(&path) {
+        return;
+    }
     let mut map = state.watchers.lock().unwrap();
     let should_remove = match map.get_mut(&path) {
         Some(entry) => {

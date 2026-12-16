@@ -4,7 +4,7 @@
   import { translateError } from "$lib/i18n";
   import { app, titleForTab } from "$lib/state/app.svelte";
   import type { Pane } from "$lib/types";
-  import { basename, splitPath } from "$lib/utils";
+  import { basename, isNetworkPath, splitPath } from "$lib/utils";
   import FileList from "./FileList.svelte";
   import Icon from "./Icon.svelte";
 
@@ -396,9 +396,26 @@
     {/if}
 
     {#if tab.error && tab.listing}
-      <div class="banner error-banner" role="alert">
+      <div
+        class="banner"
+        class:error-banner={tab.error.code !== "NETWORK_OFFLINE"}
+        class:warn-banner={tab.error.code === "NETWORK_OFFLINE"}
+        role="alert"
+      >
         <Icon name="alert" size={14} />
-        <span class="banner-text">{translateError(tab.error, $t)}</span>
+        <span class="banner-text">
+          {translateError(tab.error, $t)}{#if tab.error.code === "NETWORK_OFFLINE"} — {$t("list.staleContent")}{/if}
+        </span>
+        {#if tab.error.code === "NETWORK_OFFLINE"}
+          <button
+            type="button"
+            class="mini-btn"
+            disabled={tab.loading}
+            onclick={() => void app.reloadTab(tab)}
+          >
+            {$t("common.retry")}
+          </button>
+        {/if}
         <button
           type="button"
           class="icon-btn tiny"
@@ -407,6 +424,11 @@
         >
           <Icon name="x" size={13} />
         </button>
+      </div>
+    {:else if tab.loading && tab.listing && (isNetworkPath(tab.path) || isNetworkPath(tab.pendingNetworkPath ?? ""))}
+      <div class="banner net-banner">
+        <span class="spinner"></span>
+        <span class="banner-text">{$t("list.connectingNetwork")}</span>
       </div>
     {/if}
 
@@ -761,6 +783,17 @@
   .warn-banner {
     background: var(--warning-soft);
     color: var(--warning);
+  }
+
+  .net-banner {
+    background: var(--bg-elevated);
+    color: var(--text-muted);
+  }
+
+  .net-banner .spinner {
+    width: 12px;
+    height: 12px;
+    border-width: 1.5px;
   }
 
   .mini-btn {

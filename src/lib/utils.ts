@@ -44,6 +44,41 @@ export function dirname(path: string): string {
   return cleaned.slice(0, index);
 }
 
+/// 是否為網路路徑（UNC `\\host\...` 或 `smb://...`）
+export function isNetworkPath(path: string): boolean {
+  const trimmed = path.trimStart();
+  return (
+    trimmed.startsWith("\\\\") ||
+    trimmed.startsWith("//") ||
+    trimmed.toLowerCase().startsWith("smb://")
+  );
+}
+
+/// 網路路徑的根（UNC 取 `\\host\share` 或 `\\host`；磁碟路徑取 `C:`）
+export function networkRoot(path: string): string {
+  const trimmed = path.trim();
+  if (trimmed.startsWith("\\\\") || trimmed.startsWith("//")) {
+    const normalized = trimmed.replace(/\//g, "\\").replace(/\\+$/, "");
+    const parts = normalized.slice(2).split("\\").filter(Boolean);
+    if (parts.length === 0) return normalized;
+    if (parts.length === 1) return `\\\\${parts[0]}`;
+    return `\\\\${parts[0]}\\${parts[1]}`;
+  }
+  const drive = /^([A-Za-z]:)/.exec(trimmed);
+  return drive ? drive[1].toUpperCase() : "";
+}
+
+/// 判斷 path 是否等於 root 或位於 root 之下（Windows 路徑不分大小寫）
+export function isPathUnder(path: string, root: string): boolean {
+  if (!path || !root) return false;
+  const p = path.replace(/[\\/]+$/, "").toLowerCase();
+  const r = root.replace(/[\\/]+$/, "").toLowerCase();
+  if (!p || !r) return false;
+  if (p === r) return true;
+  const sep = path.includes("\\") || root.includes("\\") ? "\\" : "/";
+  return p.startsWith(r.endsWith(sep) ? r : r + sep);
+}
+
 export function splitPath(path: string): { name: string; path: string }[] {
   if (!path) return [];
   const segments: { name: string; path: string }[] = [];
@@ -58,7 +93,11 @@ export function splitPath(path: string): { name: string; path: string }[] {
     for (let i = 0; i < parts.length; i++) {
       const part = parts[i];
       if (i === 0) {
-        current = part.endsWith(":") ? `${part}\\` : part;
+        if (path.startsWith("\\\\")) {
+          current = `\\\\${part}`;
+        } else {
+          current = part.endsWith(":") ? `${part}\\` : part;
+        }
       } else {
         current = current.endsWith("\\") ? `${current}${part}` : `${current}\\${part}`;
       }

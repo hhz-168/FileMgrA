@@ -13,6 +13,27 @@ pub fn is_hidden(name: &str, meta: &std::fs::Metadata) -> bool {
     name.starts_with('.') || has_hidden_attr(meta)
 }
 
+/// 是否為網路路徑（UNC `\\host\...` 或 Windows 對應到網路磁碟的代號）。
+/// 網路路徑的 I/O 可能在網路中斷時長時間阻塞，呼叫端應避免在主執行緒操作。
+pub fn is_network_path(path: &str) -> bool {
+    let trimmed = path.trim_start();
+    if trimmed.starts_with("\\\\") || trimmed.starts_with("//") {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use windows::Win32::Storage::FileSystem::GetDriveTypeW;
+        use windows::Win32::System::WindowsProgramming::DRIVE_REMOTE;
+        use windows::core::PCWSTR;
+        let bytes = trimmed.as_bytes();
+        if bytes.len() >= 2 && bytes[1] == b':' && bytes[0].is_ascii_alphabetic() {
+            let root: Vec<u16> = vec![bytes[0] as u16, b':' as u16, b'\\' as u16, 0];
+            return unsafe { GetDriveTypeW(PCWSTR(root.as_ptr())) } == DRIVE_REMOTE;
+        }
+    }
+    false
+}
+
 /// 產生以時間戳為基礎的唯一 ID（prefix-<毫秒>）
 pub fn unique_id(prefix: &str) -> String {
     let ms = SystemTime::now()

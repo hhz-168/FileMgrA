@@ -43,7 +43,15 @@ import type {
   ViewMode,
   Operation,
 } from "$lib/types";
-import { basename, dirname, isPackageEntry, sortEntries } from "$lib/utils";
+import {
+  basename,
+  dirname,
+  isNetworkPath,
+  isPackageEntry,
+  isPathUnder,
+  networkRoot,
+  sortEntries,
+} from "$lib/utils";
 
 const t = (key: string, values?: TranslationValues): string => {
   const fn = get(tStore);
@@ -111,6 +119,29 @@ export const DEFAULT_COLUMN_WIDTHS: ColumnWidths = {
 };
 
 const EMPTY_ENTRIES: DirEntryInfo[] = [];
+
+/// 網路路徑載入/掛載的等待上限；逾時後前端先轉為離線狀態，避免 UI 停住
+const NETWORK_LOAD_TIMEOUT_MS = 7000;
+/// 背景探測離線網路位置的上限
+const NETWORK_PROBE_TIMEOUT_MS = 4000;
+/// 離線網路位置的自動重新探測間隔
+const NETWORK_RECOVERY_INTERVAL_MS = 15000;
+
+export type NetworkStatus = "connecting" | "connected" | "offline";
+
+function withTimeout<T>(
+  promise: Promise<T>,
+  ms: number,
+  makeError: () => unknown
+): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(makeError()), ms);
+  });
+  return Promise.race([promise, timeout]).finally(() => {
+    if (timer) clearTimeout(timer);
+  });
+}
 
 export function defaultLayoutSizing(layout: LayoutPreset): LayoutSizing {
   switch (layout) {
@@ -185,6 +216,8 @@ class AppState {
   launchers = $state<Launcher[]>([]);
   networkLocations = $state<NetworkLocation[]>([]);
   mountedNetworks = $state<Record<string, string>>({});
+  networkStatus = $state<Record<string, NetworkStatus>>({});
+  offlineNetRoots = $state<Record<string, true>>({});
   clipboard = $state<ClipboardState | null>(null);
   toasts = $state<Toast[]>([]);
   operations = $state<Operation[]>([]);
@@ -205,6 +238,8 @@ class AppState {
   private unlisteners: UnlistenFn[] = [];
   private saveTimer: ReturnType<typeof setTimeout> | null = null;
   private diskTimer: ReturnType<typeof setTimeout> | null = null;
+  private networkRecoveryTimer: ReturnType<typeof setTimeout> | null = null;
+  private networkProbeInFlight = false;
   private toastSeq = 0;
   private refreshTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private confirmResolver: ((value: boolean) => void) | null = null;
@@ -428,6 +463,7 @@ class AppState {
       filter: "",
       search: null,
       loadSeq: 0,
+      pendingNetworkPath: null,
     };
   }
 
@@ -486,11 +522,23 @@ class AppState {
     const target = path.trim();
     if (!target) return false;
     const seq = ++tab.loadSeq;
-    if (!opts.silent) tab.loading = true;
+    const isNet = isNetworkPath(target);
+    // 網路位置即使靜默重新整理也要顯示「正在連線」狀態，讓使用者知道正在等待
+    if (!opts.silent || isNet) tab.loading = true;
     tab.error = null;
+    tab.pendingNetworkPath = isNet ? target : null;
     try {
-      const listing = await api.listDir(target, this.neededFields());
+      const request = api.listDir(target, this.neededFields());
+      const listing = isNet
+        ? await withTimeout(request, NETWORK_LOAD_TIMEOUT_MS, () => ({
+            code: "NETWORK_OFFLINE",
+            message: `network location timed out: ${target}`,
+            params: { path: target },
+          }))
+        : await request;
       if (seq !== tab.loadSeq) return false;
+      tab.pendingNetworkPath = null;
+      if (isNet) this.markNetworkReachable(listing.path);
       tab.listing = listing;
       tab.path = listing.path;
       tab.address = listing.path;
@@ -524,7 +572,18 @@ class AppState {
     } catch (err) {
       if (seq !== tab.loadSeq) return false;
       tab.loading = false;
-      tab.error = toAppError(err);
+      tab.pendingNetworkPath = null;
+      if (isNet) {
+        // 網路失效：保留 tab.listing（上次內容），只標記離線狀態並顯示橫幅
+        tab.error = {
+          code: "NETWORK_OFFLINE",
+          message: toAppError(err).message,
+          params: { path: target },
+        };
+        this.markNetworkOffline(target);
+      } else {
+        tab.error = toAppError(err);
+      }
       return false;
     }
   }
@@ -884,6 +943,7 @@ class AppState {
   async paste(paneId: string) {
     const tab = this.getActiveTab(paneId);
     if (!tab) return;
+    if (this.blockIfOffline(tab.path)) return;
 
     // 優先讀取系統剪貼簿，支援從 Finder／檔案總管複製的檔案
     let clip: ClipboardState | null = null;
@@ -936,6 +996,10 @@ class AppState {
     destDir: string
   ): Promise<OpResult | null> {
     if (sources.length === 0) return null;
+    if (this.blockIfOffline(destDir)) return null;
+    for (const source of sources) {
+      if (this.blockIfOffline(source)) return null;
+    }
     let policy: ConflictPolicy = "rename";
     try {
       const conflicts = await api.checkConflicts(sources, destDir);
@@ -1012,6 +1076,10 @@ class AppState {
 
   async deleteEntries(tab: PaneTab, paths: string[], permanent: boolean) {
     if (paths.length === 0) return;
+    if (this.blockIfOffline(tab.path)) return;
+    for (const p of paths) {
+      if (this.blockIfOffline(p)) return;
+    }
     const ok = await this.confirm({
       title: t(permanent ? "dialog.deletePermanentTitle" : "dialog.deleteTitle"),
       message: t(permanent ? "dialog.deletePermanentMessage" : "dialog.deleteMessage", {
@@ -1056,6 +1124,7 @@ class AppState {
   async newFolder(paneId: string) {
     const tab = this.getActiveTab(paneId);
     if (!tab) return;
+    if (this.blockIfOffline(tab.path)) return;
     const name = await this.prompt({
       title: t("dialog.newFolderTitle"),
       initial: "",
@@ -1102,6 +1171,7 @@ class AppState {
       this.renaming = null;
       return true;
     }
+    if (this.blockIfOffline(tab.path) || this.blockIfOffline(entry.path)) return false;
     try {
       const renamed = await api.rename(entry.path, trimmed);
       this.toast("success", t("toast.renamed", { name: trimmed }));
@@ -1594,6 +1664,11 @@ class AppState {
       delete next[id];
       this.mountedNetworks = next;
     }
+    if (id in this.networkStatus) {
+      const nextStatus = { ...this.networkStatus };
+      delete nextStatus[id];
+      this.networkStatus = nextStatus;
+    }
     try {
       await api.deleteNetworkLocation(id);
       await this.refreshNetworkLocations();
@@ -1605,16 +1680,32 @@ class AppState {
   }
 
   async mountNetwork(location: NetworkLocation, navigate = true) {
+    this.networkStatus = { ...this.networkStatus, [location.id]: "connecting" };
     try {
-      const mountPath = await api.mountNetworkLocation(location);
+      const mountPath = await withTimeout(
+        api.mountNetworkLocation(location),
+        NETWORK_LOAD_TIMEOUT_MS,
+        () => ({
+          code: "NETWORK_OFFLINE",
+          message: `network location timed out: ${location.address}`,
+          params: { path: location.address },
+        })
+      );
       this.mountedNetworks = { ...this.mountedNetworks, [location.id]: mountPath };
+      this.networkStatus = { ...this.networkStatus, [location.id]: "connected" };
+      this.clearOfflineRootsFor(mountPath);
       this.toast("success", t("toast.mounted", { name: location.name }));
       if (navigate) {
         const tab = this.getActiveTab();
         if (tab) await this.navigate(tab, mountPath);
       }
+      this.scheduleNetworkRecovery();
       return mountPath;
     } catch (err) {
+      this.networkStatus = { ...this.networkStatus, [location.id]: "offline" };
+      const root = networkRoot(location.address);
+      if (root) this.addOfflineRoot(root);
+      this.scheduleNetworkRecovery();
       this.errorToast(err);
       return null;
     }
@@ -1628,6 +1719,10 @@ class AppState {
       const next = { ...this.mountedNetworks };
       delete next[location.id];
       this.mountedNetworks = next;
+      const nextStatus = { ...this.networkStatus };
+      delete nextStatus[location.id];
+      this.networkStatus = nextStatus;
+      this.scheduleNetworkRecovery();
       this.toast("info", t("toast.unmounted", { name: location.name }));
     } catch (err) {
       this.errorToast(err);
@@ -1635,13 +1730,188 @@ class AppState {
   }
 
   async openNetworkLocation(location: NetworkLocation) {
+    const status = this.networkStatus[location.id];
+    if (status === "connecting") return;
     const mountPath = this.mountedNetworks[location.id];
     const tab = this.getActiveTab();
-    if (mountPath && tab) {
+    if (mountPath && status !== "offline" && tab) {
       await this.navigate(tab, mountPath);
       return;
     }
     await this.mountNetwork(location, true);
+  }
+
+  // ---------- 網路位置狀態 ----------
+  private addOfflineRoot(root: string) {
+    if (!root || this.offlineNetRoots[root]) return;
+    this.offlineNetRoots = { ...this.offlineNetRoots, [root]: true };
+  }
+
+  private clearOfflineRootsFor(path: string) {
+    let changed = false;
+    const next = { ...this.offlineNetRoots };
+    for (const root of Object.keys(next)) {
+      if (isPathUnder(path, root) || isPathUnder(root, path)) {
+        delete next[root];
+        changed = true;
+      }
+    }
+    if (changed) this.offlineNetRoots = next;
+  }
+
+  private setNetworkStatusForPath(path: string, status: NetworkStatus) {
+    const next = { ...this.networkStatus };
+    let changed = false;
+    for (const [id, mountPath] of Object.entries(this.mountedNetworks)) {
+      if (
+        (isPathUnder(path, mountPath) || isPathUnder(mountPath, path)) &&
+        next[id] !== status
+      ) {
+        next[id] = status;
+        changed = true;
+      }
+    }
+    if (changed) this.networkStatus = next;
+    this.scheduleNetworkRecovery();
+  }
+
+  markNetworkOffline(target: string) {
+    this.addOfflineRoot(networkRoot(target));
+    this.setNetworkStatusForPath(target, "offline");
+    this.scheduleNetworkRecovery();
+  }
+
+  markNetworkReachable(path: string) {
+    this.clearOfflineRootsFor(path);
+    this.setNetworkStatusForPath(path, "connected");
+  }
+
+  /// 回傳造成 path 離線的網路根路徑；不在離線範圍內時回傳 null
+  private findOfflineRoot(path: string): string | null {
+    for (const root of Object.keys(this.offlineNetRoots)) {
+      if (isPathUnder(path, root) || isPathUnder(root, path)) return root;
+    }
+    for (const [id, mountPath] of Object.entries(this.mountedNetworks)) {
+      if (
+        this.networkStatus[id] === "offline" &&
+        (isPathUnder(path, mountPath) || isPathUnder(mountPath, path))
+      ) {
+        return mountPath;
+      }
+    }
+    return null;
+  }
+
+  /// 離線網路位置上的寫入操作快速失敗並提示
+  blockIfOffline(path: string): boolean {
+    const root = this.findOfflineRoot(path);
+    if (!root) return false;
+    this.errorToast({
+      code: "NETWORK_OFFLINE",
+      message: "network location offline",
+      params: { path: root },
+    });
+    return true;
+  }
+
+  private scheduleNetworkRecovery() {
+    const hasOffline = Object.values(this.networkStatus).some((s) => s === "offline");
+    if (!hasOffline) {
+      if (this.networkRecoveryTimer) {
+        clearTimeout(this.networkRecoveryTimer);
+        this.networkRecoveryTimer = null;
+      }
+      return;
+    }
+    if (this.networkRecoveryTimer || this.networkProbeInFlight) return;
+    this.networkRecoveryTimer = setTimeout(() => {
+      this.networkRecoveryTimer = null;
+      void this.probeOfflineNetworks();
+    }, NETWORK_RECOVERY_INTERVAL_MS);
+  }
+
+  private async probeOfflineNetworks() {
+    if (this.networkProbeInFlight) {
+      this.scheduleNetworkRecovery();
+      return;
+    }
+    const offlineIds = Object.entries(this.networkStatus)
+      .filter(([, status]) => status === "offline")
+      .map(([id]) => id);
+    const offlineRoots = Object.keys(this.offlineNetRoots);
+    if (offlineIds.length === 0 && offlineRoots.length === 0) return;
+
+    this.networkProbeInFlight = true;
+    try {
+      for (const id of offlineIds) {
+        if (this.networkStatus[id] !== "offline") continue;
+        const location = this.networkLocations.find((item) => item.id === id);
+        let mountPath = this.mountedNetworks[id];
+        try {
+          if (!mountPath) {
+            if (!location) continue;
+            mountPath = await withTimeout(
+              api.mountNetworkLocation(location),
+              NETWORK_PROBE_TIMEOUT_MS,
+              () => ({ code: "NETWORK_OFFLINE", message: "probe timeout" })
+            );
+            this.mountedNetworks = { ...this.mountedNetworks, [id]: mountPath };
+          } else {
+            await withTimeout(
+              api.listDir(mountPath, { size: false, modified: false }),
+              NETWORK_PROBE_TIMEOUT_MS,
+              () => ({ code: "NETWORK_OFFLINE", message: "probe timeout" })
+            );
+          }
+          this.markNetworkReachable(mountPath);
+          await this.reloadTabsUnder(mountPath);
+          if (location) {
+            this.toast("success", t("toast.reconnected", { name: location.name }));
+          }
+        } catch {
+          // 仍未恢復，維持離線狀態
+        }
+      }
+      const locationRoots = offlineIds
+        .map((id) => {
+          const loc = this.networkLocations.find((item) => item.id === id);
+          return loc ? networkRoot(loc.address) : "";
+        })
+        .filter(Boolean);
+      for (const root of Object.keys(this.offlineNetRoots)) {
+        if (!this.offlineNetRoots[root]) continue;
+        // 已由 network location 分支探測過的根不重複探測
+        if (locationRoots.some((lr) => isPathUnder(root, lr) || isPathUnder(lr, root))) continue;
+        try {
+          await withTimeout(
+            api.listDir(root, { size: false, modified: false }),
+            NETWORK_PROBE_TIMEOUT_MS,
+            () => ({ code: "NETWORK_OFFLINE", message: "probe timeout" })
+          );
+          this.markNetworkReachable(root);
+          await this.reloadTabsUnder(root);
+        } catch {
+          // 仍未恢復
+        }
+      }
+    } finally {
+      this.networkProbeInFlight = false;
+      this.scheduleNetworkRecovery();
+    }
+  }
+
+  private async reloadTabsUnder(root: string) {
+    const tasks: Promise<unknown>[] = [];
+    for (const pane of this.panes) {
+      for (const tab of pane.tabs) {
+        if (tab.listing && isPathUnder(tab.path, root)) {
+          tasks.push(
+            this.loadTab(tab, tab.path, { history: "none", silent: true, keepSelection: true })
+          );
+        }
+      }
+    }
+    await Promise.all(tasks);
   }
 
   // ---------- 右鍵選單 ----------
@@ -2089,7 +2359,8 @@ class AppState {
     if (this.ready) {
       for (const pane of this.visiblePanes()) {
         const tab = this.getActiveTabByPane(pane);
-        if (tab?.path && tab.listing) desired.add(tab.path);
+        // 網路位置不掛 watcher（後端也會略過），避免中斷時阻塞
+        if (tab?.path && tab.listing && !isNetworkPath(tab.path)) desired.add(tab.path);
       }
     }
     for (const path of [...this.watchedPaths]) {
@@ -2133,6 +2404,10 @@ class AppState {
     this.diskTimer = setTimeout(async () => {
       const tab = this.getActiveTab();
       if (!tab?.path) return;
+      if (isNetworkPath(tab.path)) {
+        this.diskSpace = null;
+        return;
+      }
       try {
         this.diskSpace = await api.diskSpace(tab.path);
       } catch {
@@ -2155,6 +2430,14 @@ class AppState {
   dispose() {
     for (const unlisten of this.unlisteners) unlisten();
     this.unlisteners = [];
+    if (this.networkRecoveryTimer) {
+      clearTimeout(this.networkRecoveryTimer);
+      this.networkRecoveryTimer = null;
+    }
+    if (this.diskTimer) {
+      clearTimeout(this.diskTimer);
+      this.diskTimer = null;
+    }
     if (this.systemThemeQuery && this.systemThemeHandler) {
       this.systemThemeQuery.removeEventListener("change", this.systemThemeHandler);
       this.systemThemeQuery = null;

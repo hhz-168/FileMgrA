@@ -23,7 +23,8 @@
     "none": "無",
     "back": "返回",
     "more": "更多",
-    "refresh": "重新整理"
+    "refresh": "重新整理",
+    "retry": "重試"
   },
   "toolbar": {
     "back": "上一頁",
@@ -85,6 +86,9 @@
     "mount": "連線",
     "unmount": "中斷連線",
     "mounted": "已連線",
+    "connecting": "連線中…",
+    "offline": "離線",
+    "reconnect": "重新連線",
     "editNetwork": "編輯",
     "deleteNetwork": "移除",
     "driveFree": "可用 {free} / {total}",
@@ -104,6 +108,8 @@
     "noMatches": "沒有符合篩選條件的項目",
     "noResults": "找不到符合的項目",
     "loading": "載入中…",
+    "connectingNetwork": "正在連線網路位置…",
+    "staleContent": "顯示的是上次內容",
     "truncated": "項目過多，僅顯示前 50,000 筆",
     "symlink": "連結",
     "folder": "資料夾",
@@ -309,6 +315,7 @@
     "renamed": "已重新命名為 {name}",
     "created": "已建立「{name}」",
     "mounted": "已連線至 {name}",
+    "reconnected": "已重新連線至 {name}",
     "unmounted": "已中斷連線：{name}",
     "saved": "已儲存",
     "deleted": "已刪除",
@@ -343,6 +350,7 @@
     "OPEN_FAILED": "開啟失敗",
     "PREVIEW_FAILED": "預覽失敗",
     "WATCH_FAILED": "目錄監控失敗",
+    "NETWORK_OFFLINE": "無法連線至網路位置「{path}」（網路可能已中斷）",
     "CONFIG_ERROR": "設定檔錯誤",
     "UNKNOWN": "發生未預期的錯誤"
   },

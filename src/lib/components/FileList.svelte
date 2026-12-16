@@ -5,7 +5,7 @@
   import { translateError } from "$lib/i18n";
   import { app } from "$lib/state/app.svelte";
   import type { ColumnKey, DirEntryInfo, PaneTab } from "$lib/types";
-  import { dirname, formatDate, formatSize } from "$lib/utils";
+  import { dirname, formatDate, formatSize, isNetworkPath } from "$lib/utils";
   import Icon from "./Icon.svelte";
   import RenameInput from "./RenameInput.svelte";
 
@@ -395,6 +395,7 @@
     setTimeout(() => {
       suppressClick = false;
     }, 0);
+    if (app.blockIfOffline(paths[0])) return;
     void api.startDrag(paths).catch((err) => app.errorToast(err));
   }
 
@@ -523,7 +524,7 @@
       {#if tab.loading && !tab.listing}
         <div class="state">
           <span class="spinner"></span>
-          <span>{$t("list.loading")}</span>
+          <span>{isNetworkPath(tab.path) ? $t("list.connectingNetwork") : $t("list.loading")}</span>
         </div>
       {:else if tab.error && !tab.listing}
         <div class="state error-state">
@@ -537,7 +538,7 @@
               void app.reloadTab(tab);
             }}
           >
-            {$t("common.refresh")}
+            {tab.error.code === "NETWORK_OFFLINE" ? $t("common.retry") : $t("common.refresh")}
           </button>
         </div>
       {:else if entries.length === 0}

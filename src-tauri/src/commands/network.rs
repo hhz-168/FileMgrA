@@ -21,7 +21,11 @@ pub fn save_network_location(
     if kind != "smb" && kind != "webdav" {
         return Err(AppError::new("INVALID_INPUT", "kind must be smb or webdav"));
     }
-    let address = input.address.trim().trim_end_matches('/').to_string();
+    let address = input
+        .address
+        .trim()
+        .trim_end_matches(['/', '\\'])
+        .to_string();
     if address.is_empty() {
         return Err(AppError::new("INVALID_INPUT", "address is empty"));
     }
@@ -403,13 +407,87 @@ fn mount_impl(_app: &AppHandle, location: &NetworkLocation) -> AppResult<String>
     ))
 }
 
+/// Windows：透過 `NetShareEnum` 列舉遠端伺服器的磁碟共用資料夾
+/// （`\\host` 本身無法用一般檔案 API 列出，需走網路管理 API）。
+#[cfg(windows)]
+pub(crate) fn windows_list_shares(host: &str) -> AppResult<Vec<(String, String)>> {
+    use windows::Win32::NetworkManagement::NetManagement::NetApiBufferFree;
+    use windows::Win32::Storage::FileSystem::{
+        NetShareEnum, SHARE_INFO_1, STYPE_DISKTREE, STYPE_MASK, STYPE_SPECIAL,
+    };
+    use windows::core::PCWSTR;
+
+    let server = format!("\\\\{}", host.trim_start_matches(['\\', '/']));
+    if server == "\\\\" {
+        return Err(AppError::new("INVALID_INPUT", "invalid smb host"));
+    }
+    let wide: Vec<u16> = server.encode_utf16().chain(std::iter::once(0)).collect();
+    unsafe {
+        let mut buf: *mut u8 = std::ptr::null_mut();
+        let mut read = 0u32;
+        let mut total = 0u32;
+        let mut resume = 0u32;
+        // level 1: SHARE_INFO_1；ERROR_MORE_DATA = 234 時仍可讀取已填入的部分
+        let status = NetShareEnum(
+            PCWSTR(wide.as_ptr()),
+            1,
+            &mut buf,
+            u32::MAX,
+            &mut read,
+            &mut total,
+            Some(&mut resume),
+        );
+        if status != 0 && status != 234 {
+            return Err(AppError::new(
+                "MOUNT_FAILED",
+                format!("無法連線到 {}（Win32 錯誤碼 {}）", server, status),
+            ));
+        }
+        let mut shares = Vec::new();
+        if !buf.is_null() && read > 0 {
+            let items = std::slice::from_raw_parts(buf as *const SHARE_INFO_1, read as usize);
+            for item in items {
+                let stype = item.shi1_type.0;
+                // 只列出磁碟共用，隱藏 IPC$/print$/系統管理共用
+                if stype & STYPE_MASK.0 != STYPE_DISKTREE.0 {
+                    continue;
+                }
+                if stype & STYPE_SPECIAL.0 != 0 {
+                    continue;
+                }
+                let name = item.shi1_netname.to_string().unwrap_or_default();
+                if name.is_empty() {
+                    continue;
+                }
+                let remark = if item.shi1_remark.0.is_null() {
+                    String::new()
+                } else {
+                    item.shi1_remark.to_string().unwrap_or_default()
+                };
+                shares.push((name, remark));
+            }
+        }
+        if !buf.is_null() {
+            NetApiBufferFree(Some(buf as *const core::ffi::c_void));
+        }
+        shares.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()));
+        Ok(shares)
+    }
+}
+
 #[cfg(windows)]
 fn mount_impl(_app: &AppHandle, location: &NetworkLocation) -> AppResult<String> {
     match location.kind.as_str() {
         "smb" => {
             let (host, shares) = smb_parts(&location.address);
-            if host.is_empty() || shares.is_empty() {
+            if host.is_empty() {
                 return Err(AppError::new("INVALID_INPUT", "invalid smb address"));
+            }
+            if shares.is_empty() {
+                // 只給了主機位址（例如 \\192.168.8.8 或 smb://192.168.8.8）：
+                // 先確認可連線，之後開啟 \\host 會列出所有共用資料夾。
+                windows_list_shares(&host)?;
+                return Ok(format!("\\\\{}", host));
             }
             Ok(format!("\\\\{}\\{}", host, shares.join("\\")))
         }

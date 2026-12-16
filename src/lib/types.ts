@@ -245,6 +245,8 @@ export type PaneTab = {
   filter: string;
   search: SearchState | null;
   loadSeq: number;
+  /// 正在連線中的網路路徑（載入完成前 tab.path 仍是舊路徑）
+  pendingNetworkPath?: string | null;
 };
 
 export type Pane = {

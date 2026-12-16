@@ -51,6 +51,41 @@ pub fn list_drives() -> Vec<DriveInfo> {
     drives
 }
 
+#[cfg(windows)]
+fn find_disk(path: &Path) -> Option<DiskSpace> {
+    use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    use windows::core::PCWSTR;
+
+    let raw = path.to_string_lossy();
+    // 網路位置（UNC／網路磁碟）不查磁碟空間：避免網路中斷時阻塞，也避免枚舉系統磁碟。
+    if crate::util::is_network_path(&raw) {
+        return None;
+    }
+    let wide: Vec<u16> = raw.encode_utf16().chain(std::iter::once(0)).collect();
+    let mut available = 0u64;
+    let mut total = 0u64;
+    unsafe {
+        GetDiskFreeSpaceExW(
+            PCWSTR(wide.as_ptr()),
+            Some(&mut available),
+            Some(&mut total),
+            None,
+        )
+        .ok()?;
+    }
+    let mount_point = raw
+        .get(..3)
+        .filter(|prefix| prefix.as_bytes().get(1) == Some(&b':'))
+        .map(|prefix| prefix.to_string())
+        .unwrap_or(raw.into_owned());
+    Some(DiskSpace {
+        total,
+        available,
+        mount_point,
+    })
+}
+
+#[cfg(not(windows))]
 fn find_disk(path: &Path) -> Option<DiskSpace> {
     let target = std::fs::canonicalize(path).unwrap_or_else(|_| PathBuf::from(path));
     let disks = Disks::new_with_refreshed_list().ok()?;
@@ -66,8 +101,13 @@ fn find_disk(path: &Path) -> Option<DiskSpace> {
 }
 
 #[tauri::command]
-pub fn disk_space(path: String) -> AppResult<DiskSpace> {
-    find_disk(Path::new(&path)).ok_or_else(|| AppError::new("NO_DISK", "no disk found for path"))
+pub async fn disk_space(path: String) -> AppResult<DiskSpace> {
+    tauri::async_runtime::spawn_blocking(move || {
+        find_disk(Path::new(&path))
+            .ok_or_else(|| AppError::new("NO_DISK", "no disk found for path"))
+    })
+    .await
+    .map_err(|err| AppError::new("TASK_ERROR", err.to_string()))?
 }
 
 #[tauri::command]

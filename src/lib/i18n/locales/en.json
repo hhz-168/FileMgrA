@@ -23,7 +23,8 @@
     "none": "None",
     "back": "Back",
     "more": "More",
-    "refresh": "Refresh"
+    "refresh": "Refresh",
+    "retry": "Retry"
   },
   "toolbar": {
     "back": "Back",
@@ -85,6 +86,9 @@
     "mount": "Connect",
     "unmount": "Disconnect",
     "mounted": "Connected",
+    "connecting": "Connecting…",
+    "offline": "Offline",
+    "reconnect": "Reconnect",
     "editNetwork": "Edit",
     "deleteNetwork": "Remove",
     "driveFree": "{free} free of {total}",
@@ -104,6 +108,8 @@
     "noMatches": "No items match the filter",
     "noResults": "No matching items found",
     "loading": "Loading…",
+    "connectingNetwork": "Connecting to network location…",
+    "staleContent": "Showing previous contents",
     "truncated": "Too many items; showing the first 50,000",
     "symlink": "link",
     "folder": "Folder",
@@ -309,6 +315,7 @@
     "renamed": "Renamed to {name}",
     "created": "Created “{name}”",
     "mounted": "Connected to {name}",
+    "reconnected": "Reconnected to {name}",
     "unmounted": "Disconnected: {name}",
     "saved": "Saved",
     "deleted": "Deleted",
@@ -343,6 +350,7 @@
     "OPEN_FAILED": "Failed to open",
     "PREVIEW_FAILED": "Preview failed",
     "WATCH_FAILED": "Directory watch failed",
+    "NETWORK_OFFLINE": "Cannot reach network location “{path}” (network may be disconnected)",
     "CONFIG_ERROR": "Configuration error",
     "UNKNOWN": "An unexpected error occurred"
   },

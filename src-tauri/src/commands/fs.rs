@@ -24,8 +24,67 @@ fn is_cancelled(flag: &Arc<AtomicBool>) -> bool {
     flag.load(Ordering::Relaxed)
 }
 
-#[tauri::command(async)]
-pub fn list_dir(path: String, fields: Option<ListFields>) -> AppResult<DirListing> {
+/// Windows UNC 路徑只剩伺服器名稱時（`\\host` 或 `\\host\`）回傳 host。
+#[cfg(windows)]
+fn unc_server_root(path: &str) -> Option<&str> {
+    let rest = path.strip_prefix("\\\\")?;
+    let trimmed = rest.trim_end_matches(['\\', '/']);
+    if trimmed.is_empty() || trimmed.contains('\\') || trimmed.contains('/') {
+        return None;
+    }
+    Some(trimmed)
+}
+
+/// Windows UNC 路徑只到共用資料夾根層（`\\host\share`）時回傳 `\\host` 作為上層。
+#[cfg(windows)]
+fn unc_share_parent(path: &Path) -> Option<String> {
+    let raw = path.to_string_lossy();
+    let rest = raw.strip_prefix("\\\\")?;
+    let trimmed = rest.trim_end_matches(['\\', '/']);
+    let mut parts = trimmed.split('\\');
+    let host = parts.next()?;
+    let share = parts.next()?;
+    if parts.next().is_some() || host.is_empty() || share.is_empty() {
+        return None;
+    }
+    Some(format!("\\\\{}", host))
+}
+
+#[tauri::command]
+pub async fn list_dir(path: String, fields: Option<ListFields>) -> AppResult<DirListing> {
+    // 放到背景執行緒：中斷的 SMB/UNC 路徑可能讓 read_dir / NetShareEnum 阻塞數十秒，
+    // 不可佔用 Tauri 主執行緒或 async 執行緒，否則整個視窗會停住。
+    tauri::async_runtime::spawn_blocking(move || list_dir_blocking(path, fields))
+        .await
+        .map_err(|err| AppError::new("TASK_ERROR", err.to_string()))?
+}
+
+fn list_dir_blocking(path: String, fields: Option<ListFields>) -> AppResult<DirListing> {
+    // Windows：`\\host` 無法用一般檔案 API 列舉，改以 NetShareEnum 列出共用資料夾
+    #[cfg(windows)]
+    if let Some(host) = unc_server_root(&path) {
+        let shares = crate::commands::network::windows_list_shares(host)?;
+        let entries: Vec<DirEntryInfo> = shares
+            .into_iter()
+            .map(|(name, _remark)| DirEntryInfo {
+                path: format!("\\\\{}\\{}", host, name),
+                name,
+                is_dir: true,
+                is_symlink: false,
+                is_hidden: false,
+                size: 0,
+                modified: None,
+                extension: None,
+            })
+            .collect();
+        return Ok(DirListing {
+            path: format!("\\\\{}", host),
+            parent: None,
+            entries,
+            truncated: false,
+        });
+    }
+
     let dir = PathBuf::from(&path);
     let read_dir = fs::read_dir(&dir).map_err(|err| AppError::from_io(&err, Some(&dir)))?;
     let wanted = fields.unwrap_or(ListFields {
@@ -52,8 +111,16 @@ pub fn list_dir(path: String, fields: Option<ListFields>) -> AppResult<DirListin
 
     entries.sort_by_cached_key(|entry| (!entry.is_dir, entry.name.to_lowercase()));
 
+    #[cfg(windows)]
+    let parent = dir
+        .parent()
+        .map(|p| p.to_string_lossy().into_owned())
+        .or_else(|| unc_share_parent(&dir));
+    #[cfg(not(windows))]
+    let parent = dir.parent().map(|p| p.to_string_lossy().into_owned());
+
     Ok(DirListing {
-        parent: dir.parent().map(|p| p.to_string_lossy().into_owned()),
+        parent,
         path: dir.to_string_lossy().into_owned(),
         entries,
         truncated,

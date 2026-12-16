@@ -202,7 +202,12 @@
         <div class="empty-hint">{$t("sidebar.noNetwork")}</div>
       {:else}
         {#each app.networkLocations as location (location.id)}
-          <div class="network-row" class:active={app.mountedNetworks[location.id] === currentPath()}>
+          {@const status = app.networkStatus[location.id] ?? (app.mountedNetworks[location.id] ? "connected" : null)}
+          <div
+            class="network-row"
+            class:active={app.mountedNetworks[location.id] === currentPath()}
+            class:offline={status === "offline"}
+          >
             <button
               type="button"
               class="nav-item network-main"
@@ -212,13 +217,29 @@
               <Icon name={location.kind === "webdav" ? "globe" : "network"} size={16} />
               <span class="network-text">
                 <span class="label">{location.name}</span>
-                {#if app.mountedNetworks[location.id]}
+                {#if status === "connecting"}
+                  <span class="sub connecting">{$t("sidebar.connecting")}</span>
+                {:else if status === "offline"}
+                  <span class="sub offline">{$t("sidebar.offline")}</span>
+                {:else if app.mountedNetworks[location.id]}
                   <span class="sub mounted">{$t("sidebar.mounted")}</span>
                 {/if}
               </span>
             </button>
             <div class="network-actions">
-              {#if app.mountedNetworks[location.id]}
+              {#if status === "connecting"}
+                <span class="spinner net-spinner"></span>
+              {:else if status === "offline"}
+                <button
+                  type="button"
+                  class="icon-btn tiny"
+                  title={$t("sidebar.reconnect")}
+                  aria-label={$t("sidebar.reconnect")}
+                  onclick={() => void app.mountNetwork(location, true)}
+                >
+                  <Icon name="plug" size={14} />
+                </button>
+              {:else if app.mountedNetworks[location.id]}
                 <button
                   type="button"
                   class="icon-btn tiny"
@@ -451,6 +472,25 @@
 
   .sub.mounted {
     color: var(--success);
+  }
+
+  .sub.connecting {
+    color: var(--accent);
+  }
+
+  .sub.offline {
+    color: var(--danger);
+  }
+
+  .network-row.offline .network-main {
+    opacity: 0.72;
+  }
+
+  .net-spinner {
+    width: 12px;
+    height: 12px;
+    border-width: 1.5px;
+    margin-right: 6px;
   }
 
   .usage {
