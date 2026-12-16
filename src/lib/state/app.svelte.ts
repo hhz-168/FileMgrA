@@ -15,6 +15,7 @@ import type {
   ConflictPolicy,
   DialogState,
   DirEntryInfo,
+  DirListing,
   DiskSpace,
   DriveInfo,
   Failure,
@@ -57,6 +58,68 @@ const t = (key: string, values?: TranslationValues): string => {
   const fn = get(tStore);
   return fn(key, values ? { values } : undefined);
 };
+
+/// 將 `user@host[:port]` 正規化為快取鍵（移除預設埠 22、統一小寫）
+function normalizeSftpAuthority(authority: string): string {
+  let auth = authority.trim().replace(/\/+$/, "");
+  if (auth.endsWith(":") && auth.indexOf(":") === auth.lastIndexOf(":")) {
+    auth = auth.slice(0, -1);
+  }
+  const at = auth.lastIndexOf("@");
+  const user = at >= 0 ? auth.slice(0, at) : "";
+  const hostPort = at >= 0 ? auth.slice(at + 1) : auth;
+  let host = hostPort;
+  let port = "";
+  if (hostPort.startsWith("[")) {
+    const end = hostPort.indexOf("]");
+    if (end > 0) {
+      host = hostPort.slice(0, end + 1);
+      const suffix = hostPort.slice(end + 1);
+      if (suffix.startsWith(":")) port = suffix.slice(1);
+    }
+  } else {
+    const colon = hostPort.lastIndexOf(":");
+    if (colon > 0) {
+      host = hostPort.slice(0, colon);
+      port = hostPort.slice(colon + 1);
+    }
+  }
+  if (port === "22") port = "";
+  const out = `${user ? `${user}@` : ""}${host.toLowerCase()}${port ? `:${port}` : ""}`;
+  return out.toLowerCase();
+}
+
+function sftpAuthorityOf(path: string): string | null {
+  const match = /^sftp:\/\/([^/]+)/i.exec(path.trim());
+  return match ? normalizeSftpAuthority(match[1]) : null;
+}
+
+/// 從網路位置取出正規化的 `user@host[:port]` 快取鍵
+function sftpCacheKey(location: NetworkLocation): string {
+  let rest = location.address.trim();
+  const scheme = /^(?:sftp|scp|ssh):\/\//i.exec(rest);
+  if (scheme) {
+    rest = rest.slice(scheme[0].length);
+  } else {
+    rest = rest.replace(/^\/+/, "");
+  }
+  let authority = rest.split("/")[0] ?? "";
+  if (authority.endsWith(":") && authority.indexOf(":") === authority.lastIndexOf(":")) {
+    authority = authority.slice(0, -1);
+  }
+  if (!authority.includes("@") && location.username?.trim()) {
+    authority = `${location.username.trim()}@${authority}`;
+  }
+  return normalizeSftpAuthority(authority);
+}
+
+function sftpUserLabel(location: NetworkLocation): string {
+  const addrUser = /^sftp:\/\/([^@/]+)@/i.exec(location.address.trim())?.[1];
+  const cacheKey = sftpCacheKey(location);
+  const at = cacheKey.lastIndexOf("@");
+  const keyUser = at > 0 ? cacheKey.slice(0, at) : "";
+  return addrUser ?? location.username ?? (keyUser || location.name);
+}
 
 let idCounter = 0;
 function newId(prefix: string): string {
@@ -529,15 +592,60 @@ class AppState {
     if (!opts.silent || isNet) tab.loading = true;
     tab.error = null;
     tab.pendingNetworkPath = isNet ? target : null;
+    const directSftpAuth = sftpAuthorityOf(target);
+    if (directSftpAuth && !(directSftpAuth in this.sessionPasswords)) {
+      // 直接以網址列輸入 sftp:// 位址：先詢問密碼（可留空改用 SSH 金鑰）
+      const mounted = await this.mountNetwork(
+        {
+          id: `sftp-direct:${directSftpAuth}`,
+          name: directSftpAuth,
+          kind: "sftp",
+          address: target,
+          username: null,
+        },
+        false
+      );
+      if (seq !== tab.loadSeq) return false;
+      if (!mounted) {
+        tab.loading = false;
+        tab.pendingNetworkPath = null;
+        return false;
+      }
+    }
     try {
-      const request = api.listDir(target, this.neededFields());
-      const listing = isNet
-        ? await withTimeout(request, NETWORK_LOAD_TIMEOUT_MS, () => ({
-            code: "NETWORK_OFFLINE",
-            message: `network location timed out: ${target}`,
-            params: { path: target },
-          }))
-        : await request;
+      let listing: DirListing;
+      try {
+        listing = await this.requestListing(target, isNet);
+      } catch (err) {
+        const appErr = toAppError(err);
+        const authority = sftpAuthorityOf(target);
+        const needsAuth =
+          authority !== null &&
+          (appErr.code === "AUTH_REQUIRED" || appErr.code === "AUTH_FAILED");
+        if (!needsAuth) throw err;
+        if (seq !== tab.loadSeq) return false;
+        // 直接輸入 sftp:// 位址時，若金鑰或暫存密碼失效則重新處理登入
+        const mounted = await this.mountNetwork(
+          {
+            id: `sftp-direct:${authority}`,
+            name: authority,
+            kind: "sftp",
+            address: target,
+            username: null,
+          },
+          false
+        );
+        if (!mounted) {
+          if (seq === tab.loadSeq) {
+            tab.loading = false;
+            tab.pendingNetworkPath = null;
+          }
+          return false;
+        }
+        if (seq !== tab.loadSeq) return false;
+        tab.pendingNetworkPath = isNet ? target : null;
+        listing = await this.requestListing(target, isNet);
+      }
       if (seq !== tab.loadSeq) return false;
       tab.pendingNetworkPath = null;
       if (isNet) this.markNetworkReachable(listing.path);
@@ -588,6 +696,17 @@ class AppState {
       }
       return false;
     }
+  }
+
+  private requestListing(target: string, isNet: boolean): Promise<DirListing> {
+    const request = api.listDir(target, this.neededFields());
+    return isNet
+      ? withTimeout(request, NETWORK_LOAD_TIMEOUT_MS, () => ({
+          code: "NETWORK_OFFLINE",
+          message: `network location timed out: ${target}`,
+          params: { path: target },
+        }))
+      : request;
   }
 
   async navigate(tab: PaneTab, path: string) {
@@ -1689,16 +1808,50 @@ class AppState {
     }
   }
 
+  private clearNetworkStatus(id: string) {
+    if (!(id in this.networkStatus)) return;
+    const nextStatus = { ...this.networkStatus };
+    delete nextStatus[id];
+    this.networkStatus = nextStatus;
+  }
+
   async mountNetwork(location: NetworkLocation, navigate = true, password?: string) {
+    const cacheKey = location.kind === "sftp" ? sftpCacheKey(location) : null;
     this.networkStatus = { ...this.networkStatus, [location.id]: "connecting" };
     try {
-      let pw = password ?? this.sessionPasswords[location.id];
-      if (pw) this.sessionPasswords[location.id] = pw;
+      let pw: string | undefined;
+      if (cacheKey) {
+        if (password !== undefined) {
+          pw = password;
+          this.sessionPasswords[cacheKey] = password;
+        } else if (cacheKey in this.sessionPasswords) {
+          pw = this.sessionPasswords[cacheKey];
+        } else {
+          // 首次連線 SFTP：先詢問密碼（可留空直接使用 SSH 金鑰），密碼不寫入設定檔
+          const userLabel = sftpUserLabel(location);
+          const entered = await this.prompt({
+            title: t("dialog.sftpLoginTitle", { user: userLabel }),
+            initial: "",
+            placeholder: t("dialog.sftpLoginPlaceholder", { user: userLabel }),
+            confirmLabel: t("dialog.networkConnect"),
+            password: true,
+            allowEmpty: true,
+          });
+          if (entered === null) {
+            this.clearNetworkStatus(location.id);
+            return null;
+          }
+          pw = entered;
+          this.sessionPasswords[cacheKey] = entered;
+        }
+      } else {
+        pw = password;
+      }
       let mountPath: string | null = null;
       for (let attempt = 0; attempt < 3; attempt++) {
         try {
           mountPath = await withTimeout(
-            api.mountNetworkLocation(location, pw ?? null),
+            api.mountNetworkLocation(location, pw ? pw : null),
             NETWORK_LOAD_TIMEOUT_MS,
             () => ({
               code: "NETWORK_OFFLINE",
@@ -1714,6 +1867,7 @@ class AppState {
             (appErr.code === "AUTH_REQUIRED" || appErr.code === "AUTH_FAILED");
           if (!authError || attempt >= 2) throw err;
           this.networkStatus = { ...this.networkStatus, [location.id]: "connecting" };
+          const userLabel = sftpUserLabel(location);
           const entered = await this.prompt({
             title: t(
               appErr.code === "AUTH_FAILED"
@@ -1721,13 +1875,19 @@ class AppState {
                 : "dialog.sftpPasswordTitle"
             ),
             initial: "",
-            placeholder: t("dialog.sftpPasswordPlaceholder", { user: location.name }),
+            placeholder: t("dialog.sftpPasswordPlaceholder", { user: userLabel }),
             confirmLabel: t("dialog.networkConnect"),
             password: true,
           });
+          if (entered === null) {
+            // 使用者取消密碼輸入：不顯示錯誤提示
+            if (cacheKey) delete this.sessionPasswords[cacheKey];
+            this.clearNetworkStatus(location.id);
+            return null;
+          }
           if (!entered) throw err;
           pw = entered;
-          this.sessionPasswords[location.id] = entered;
+          if (cacheKey) this.sessionPasswords[cacheKey] = entered;
         }
       }
       if (!mountPath) throw new Error("mount failed");
@@ -1747,10 +1907,8 @@ class AppState {
         location.kind === "sftp" &&
         (appErr.code === "AUTH_REQUIRED" || appErr.code === "AUTH_FAILED");
       if (authError) {
-        delete this.sessionPasswords[location.id];
-        const nextStatus = { ...this.networkStatus };
-        delete nextStatus[location.id];
-        this.networkStatus = nextStatus;
+        if (cacheKey) delete this.sessionPasswords[cacheKey];
+        this.clearNetworkStatus(location.id);
         this.errorToast(err);
         return null;
       }
@@ -1902,8 +2060,10 @@ class AppState {
         try {
           if (!mountPath) {
             if (!location) continue;
+            const cachedPw =
+              location.kind === "sftp" ? this.sessionPasswords[sftpCacheKey(location)] : undefined;
             mountPath = await withTimeout(
-              api.mountNetworkLocation(location, this.sessionPasswords[id] ?? null),
+              api.mountNetworkLocation(location, cachedPw ? cachedPw : null),
               NETWORK_PROBE_TIMEOUT_MS,
               () => ({ code: "NETWORK_OFFLINE", message: "probe timeout" })
             );
@@ -2312,6 +2472,7 @@ class AppState {
     placeholder?: string;
     confirmLabel?: string;
     password?: boolean;
+    allowEmpty?: boolean;
   }) {
     return new Promise<string | null>((resolve) => {
       this.settlePendingDialogs();

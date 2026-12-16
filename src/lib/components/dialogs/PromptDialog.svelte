@@ -10,12 +10,14 @@
     placeholder,
     confirmLabel,
     password = false,
+    allowEmpty = false,
   }: {
     title: string;
     initial: string;
     placeholder?: string;
     confirmLabel?: string;
     password?: boolean;
+    allowEmpty?: boolean;
   } = $props();
 
   let value = $state(untrack(() => initial));
@@ -41,7 +43,7 @@
 
   function submitValue() {
     if (password) {
-      if (!value) return;
+      if (!value && !allowEmpty) return;
       app.resolvePrompt(value);
       return;
     }
@@ -72,7 +74,7 @@
       <button type="button" class="btn" onclick={() => app.resolvePrompt(null)}>
         {$t("common.cancel")}
       </button>
-      <button type="submit" class="btn primary" disabled={!value.trim()}>
+      <button type="submit" class="btn primary" disabled={!allowEmpty && !value.trim()}>
         {confirmLabel ?? $t("common.ok")}
       </button>
     </div>

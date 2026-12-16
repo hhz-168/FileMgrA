@@ -31,7 +31,7 @@
     position: fixed;
     top: calc(var(--topbar-height) + 12px);
     right: 14px;
-    z-index: 950;
+    z-index: 1100;
     display: flex;
     flex-direction: column;
     gap: 8px;

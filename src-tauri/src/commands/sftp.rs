@@ -9,6 +9,7 @@ use russh_sftp::client::error::Error as SftpClientError;
 use russh_sftp::protocol::{FileAttributes, OpenFlags, StatusCode};
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -25,9 +26,432 @@ struct SftpTarget {
 }
 
 struct SftpConn {
-    sftp: SftpSession,
+    /// SFTP 子系統工作階段；若伺服器未啟用 SFTP 子系統（例如 Synology DSM 未勾選
+    /// SFTP 服務），會退回純 SSH 的 Shell/SCP 模式（此欄位為 None）。
+    sftp: Option<SftpSession>,
     handle: russh::client::Handle<SftpHandler>,
 }
+
+impl SftpConn {
+    fn is_scp(&self) -> bool {
+        self.sftp.is_none()
+    }
+
+    fn sftp_ref(&self) -> &SftpSession {
+        self.sftp.as_ref().expect("sftp session")
+    }
+
+    async fn shell_exec(&self, command: &str) -> AppResult<ShellOutput> {
+        let mut channel = self
+            .handle
+            .channel_open_session()
+            .await
+            .map_err(map_russh_error)?;
+        channel
+            .exec(true, command.as_bytes().to_vec())
+            .await
+            .map_err(map_russh_error)?;
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        let mut exit_status = None;
+        let mut rejected = false;
+        loop {
+            match channel.wait().await {
+                Some(russh::ChannelMsg::Data { data }) => stdout.extend_from_slice(&data),
+                Some(russh::ChannelMsg::ExtendedData { data, ext }) => {
+                    if ext == 1 {
+                        stderr.extend_from_slice(&data);
+                    }
+                }
+                Some(russh::ChannelMsg::ExitStatus { exit_status: code }) => {
+                    exit_status = Some(code);
+                }
+                Some(russh::ChannelMsg::Failure) => rejected = true,
+                Some(russh::ChannelMsg::Close) | None => break,
+                _ => {}
+            }
+        }
+        if rejected && exit_status.is_none() && stderr.is_empty() {
+            return Err(AppError::new(
+                "NOT_SUPPORTED",
+                "SSH 伺服器拒絕執行遠端指令，且未啟用 SFTP 子系統",
+            ));
+        }
+        Ok(ShellOutput {
+            stdout,
+            stderr,
+            status: exit_status,
+        })
+    }
+
+    async fn shell_kind(&self, remote: &str) -> AppResult<ShellKind> {
+        let cmd = format!(
+            "p={}; if [ -L \"$p\" ]; then printf l; elif [ -d \"$p\" ]; then printf d; elif [ -e \"$p\" ]; then printf f; else printf n; fi",
+            sh_quote(remote)
+        );
+        let out = self.shell_exec(&cmd).await?;
+        let stdout = out.into_ok()?;
+        Ok(match stdout.first().copied() {
+            Some(b'd') => ShellKind::Dir,
+            Some(b'l') => ShellKind::Symlink,
+            Some(b'f') => ShellKind::File,
+            _ => ShellKind::Missing,
+        })
+    }
+
+    async fn shell_exists(&self, remote: &str) -> AppResult<bool> {
+        Ok(self.shell_kind(remote).await? != ShellKind::Missing)
+    }
+
+    async fn shell_stat(&self, remote: &str) -> AppResult<Option<ShellStat>> {
+        let script = SHELL_STAT_SCRIPT.replace("__PATH__", &sh_quote(remote));
+        let out = self.shell_exec(&script).await?;
+        match out.status {
+            Some(44) => return Ok(None),
+            Some(13) => {
+                return Err(AppError::new(
+                    "PERMISSION_DENIED",
+                    format!("沒有權限存取遠端路徑：{remote}"),
+                ));
+            }
+            Some(0) => {}
+            None if !out.stdout.is_empty() => {}
+            _ => return Err(shell_error(&out.stderr, out.status)),
+        }
+        let text = String::from_utf8_lossy(&out.stdout);
+        let mut lines = text.splitn(3, '\n');
+        let is_symlink = lines.next().unwrap_or("").trim() == "1";
+        let link_target = lines.next().unwrap_or("").trim_end_matches('\r').to_string();
+        let info = lines.next().unwrap_or("").trim();
+        let mut parts = info.split('|');
+        let kind = parts.next().unwrap_or("");
+        let size = parts.next().and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(0);
+        let mtime = parts.next().and_then(|v| v.trim().parse::<i64>().ok());
+        let atime = parts.next().and_then(|v| v.trim().parse::<i64>().ok());
+        let mode_octal = parts.next().map(|v| v.trim().to_string());
+        let mode_val = mode_octal
+            .as_deref()
+            .and_then(|m| u32::from_str_radix(m, 8).ok());
+        Ok(Some(ShellStat {
+            is_dir: kind == "directory",
+            is_symlink,
+            size,
+            modified_ms: mtime.map(|s| s.max(0) as u64 * 1000),
+            accessed_ms: atime.map(|s| s.max(0) as u64 * 1000),
+            readonly: mode_val.map(|m| m & 0o222 == 0).unwrap_or(false),
+            mode: mode_val.map(|m| format!("{:o}", m & 0o7777)),
+            link_target: if is_symlink && !link_target.is_empty() {
+                Some(link_target)
+            } else {
+                None
+            },
+        }))
+    }
+
+    async fn shell_download_to<F>(&self, remote: &str, cancel: &AtomicBool, mut sink: F) -> AppResult<u64>
+    where
+        F: FnMut(&[u8]) -> AppResult<()>,
+    {
+        let command = format!("cat -- {}", sh_quote(remote));
+        let mut channel = self
+            .handle
+            .channel_open_session()
+            .await
+            .map_err(map_russh_error)?;
+        channel
+            .exec(true, command.into_bytes())
+            .await
+            .map_err(map_russh_error)?;
+        let mut stderr = Vec::new();
+        let mut exit_status = None;
+        let mut rejected = false;
+        let mut total = 0u64;
+        let mut cancelled = false;
+        let mut sink_err: Option<AppError> = None;
+        loop {
+            match channel.wait().await {
+                Some(russh::ChannelMsg::Data { data }) => {
+                    if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                        cancelled = true;
+                        let _ = channel.close().await;
+                        break;
+                    }
+                    if let Err(err) = sink(&data) {
+                        sink_err = Some(err);
+                        let _ = channel.close().await;
+                        break;
+                    }
+                    total += data.len() as u64;
+                }
+                Some(russh::ChannelMsg::ExtendedData { data, ext }) => {
+                    if ext == 1 {
+                        stderr.extend_from_slice(&data);
+                    }
+                }
+                Some(russh::ChannelMsg::ExitStatus { exit_status: code }) => {
+                    exit_status = Some(code);
+                }
+                Some(russh::ChannelMsg::Failure) => rejected = true,
+                Some(russh::ChannelMsg::Close) | None => break,
+                _ => {}
+            }
+        }
+        if cancelled {
+            return Err(AppError::new("CANCELLED", "cancelled"));
+        }
+        if let Some(err) = sink_err {
+            return Err(err);
+        }
+        if rejected && exit_status.is_none() && stderr.is_empty() {
+            return Err(AppError::new(
+                "NOT_SUPPORTED",
+                "SSH 伺服器拒絕執行遠端指令，且未啟用 SFTP 子系統",
+            ));
+        }
+        match exit_status {
+            Some(0) => {}
+            None if stderr.is_empty() => {}
+            _ => return Err(shell_error(&stderr, exit_status)),
+        }
+        Ok(total)
+    }
+
+    async fn shell_upload_from(
+        &self,
+        remote: &str,
+        cancel: &AtomicBool,
+        local_path: &std::path::Path,
+    ) -> AppResult<u64> {
+        use std::io::Read;
+        let mut local = std::fs::File::open(local_path)
+            .map_err(|err| AppError::from_io(&err, Some(local_path)))?;
+        let command = format!("cat > {}", sh_quote(remote));
+        let mut channel = self
+            .handle
+            .channel_open_session()
+            .await
+            .map_err(map_russh_error)?;
+        channel
+            .exec(true, command.into_bytes())
+            .await
+            .map_err(map_russh_error)?;
+        let mut stderr = Vec::new();
+        // 等待 exec 請求的回應（Success），避免在伺服器拒絕時繼續送資料。
+        loop {
+            match channel.wait().await {
+                Some(russh::ChannelMsg::Success) => break,
+                Some(russh::ChannelMsg::Failure) => {
+                    return Err(AppError::new(
+                        "NOT_SUPPORTED",
+                        "SSH 伺服器拒絕執行遠端指令，且未啟用 SFTP 子系統",
+                    ));
+                }
+                Some(russh::ChannelMsg::ExtendedData { data, ext }) => {
+                    if ext == 1 {
+                        stderr.extend_from_slice(&data);
+                    }
+                }
+                Some(russh::ChannelMsg::Close) | None => {
+                    return Err(shell_error(&stderr, None));
+                }
+                _ => {}
+            }
+        }
+        let mut writer = channel.make_writer();
+        let mut buf = vec![0u8; 64 * 1024];
+        let mut total = 0u64;
+        let mut upload_err: Option<AppError> = None;
+        loop {
+            if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                upload_err = Some(AppError::new("CANCELLED", "cancelled"));
+                break;
+            }
+            let n = match local.read(&mut buf) {
+                Ok(n) => n,
+                Err(err) => {
+                    upload_err = Some(AppError::from_io(&err, Some(local_path)));
+                    break;
+                }
+            };
+            if n == 0 {
+                break;
+            }
+            if let Err(err) = writer.write_all(&buf[..n]).await {
+                upload_err = Some(map_io_error(err));
+                break;
+            }
+            total += n as u64;
+        }
+        if upload_err.is_none() {
+            if let Err(err) = writer.shutdown().await {
+                upload_err = Some(map_io_error(err));
+            }
+        }
+        drop(writer);
+        if let Some(err) = upload_err {
+            let _ = channel.close().await;
+            return Err(err);
+        }
+        let mut exit_status = None;
+        loop {
+            match channel.wait().await {
+                Some(russh::ChannelMsg::ExitStatus { exit_status: code }) => {
+                    exit_status = Some(code);
+                }
+                Some(russh::ChannelMsg::ExtendedData { data, ext }) => {
+                    if ext == 1 {
+                        stderr.extend_from_slice(&data);
+                    }
+                }
+                Some(russh::ChannelMsg::Close) | None => break,
+                _ => {}
+            }
+        }
+        match exit_status {
+            Some(0) => {}
+            None if stderr.is_empty() => {}
+            _ => return Err(shell_error(&stderr, exit_status)),
+        }
+        Ok(total)
+    }
+
+    async fn shell_remove(&self, remote: &str) -> AppResult<()> {
+        if remote == "/" {
+            return Err(AppError::new("INVALID_INPUT", "cannot remove remote root"));
+        }
+        if !self.shell_exists(remote).await? {
+            return Err(AppError::new("NOT_FOUND", format!("遠端路徑不存在：{remote}")));
+        }
+        let out = self
+            .shell_exec(&format!("rm -rf -- {}", sh_quote(remote)))
+            .await?;
+        out.into_ok().map(|_| ())
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ShellKind {
+    Dir,
+    Symlink,
+    File,
+    Missing,
+}
+
+struct ShellOutput {
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+    status: Option<u32>,
+}
+
+impl ShellOutput {
+    fn into_ok(self) -> AppResult<Vec<u8>> {
+        match self.status {
+            Some(0) => Ok(self.stdout),
+            None if self.stderr.is_empty() => Ok(self.stdout),
+            _ => Err(shell_error(&self.stderr, self.status)),
+        }
+    }
+}
+
+struct ShellStat {
+    is_dir: bool,
+    is_symlink: bool,
+    size: u64,
+    modified_ms: Option<u64>,
+    accessed_ms: Option<u64>,
+    readonly: bool,
+    mode: Option<String>,
+    link_target: Option<String>,
+}
+
+fn sh_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
+fn shell_error(stderr: &[u8], status: Option<u32>) -> AppError {
+    let msg = String::from_utf8_lossy(stderr).trim().to_string();
+    let lower = msg.to_lowercase();
+    let code = if lower.contains("no such file")
+        || lower.contains("not found")
+        || lower.contains("cannot stat")
+        || lower.contains("cannot access")
+    {
+        "NOT_FOUND"
+    } else if lower.contains("permission denied") {
+        "PERMISSION_DENIED"
+    } else if lower.contains("file exists") {
+        "ALREADY_EXISTS"
+    } else if lower.contains("not a directory") || lower.contains("is a directory") {
+        "INVALID_INPUT"
+    } else {
+        "IO_ERROR"
+    };
+    let message = if msg.is_empty() {
+        format!("遠端指令失敗（代碼 {}）", status.unwrap_or(1))
+    } else {
+        msg
+    };
+    AppError::new(code, message)
+}
+
+fn shell_script_error(out: &ShellOutput) -> AppError {
+    match out.status {
+        Some(44) => AppError::new("NOT_FOUND", "遠端路徑不存在"),
+        Some(20) => AppError::new("INVALID_INPUT", "遠端路徑不是目錄"),
+        Some(13) => AppError::new("PERMISSION_DENIED", "沒有權限存取遠端路徑"),
+        _ => shell_error(&out.stderr, out.status),
+    }
+}
+
+const SHELL_STAT_SCRIPT: &str = r#"p=__PATH__
+if [ ! -e "$p" ] && [ ! -L "$p" ]; then exit 44; fi
+islink=0
+if [ -L "$p" ]; then islink=1; fi
+target=$(readlink -- "$p" 2>/dev/null || :)
+if info=$(stat -L -c '%F|%s|%Y|%X|%a' -- "$p" 2>/dev/null); then
+  :
+elif info=$(stat -c '%F|%s|%Y|%X|%a' -- "$p" 2>/dev/null); then
+  :
+else
+  exit 13
+fi
+printf '%s\n%s\n%s\n' "$islink" "$target" "$info"
+"#;
+
+const SHELL_LIST_DIR_SCRIPT: &str = r#"dir=__PATH__
+if [ ! -d "$dir" ]; then
+  if [ -L "$dir" ] || [ -e "$dir" ]; then exit 20; else exit 44; fi
+fi
+if [ ! -r "$dir" ] || [ ! -x "$dir" ]; then exit 13; fi
+LC_ALL=C find "$dir" -mindepth 1 -maxdepth 1 -printf '%p\0%f\0%y\0%s\0%T@\0' | while IFS= read -r -d '' p && IFS= read -r -d '' name && IFS= read -r -d '' y && IFS= read -r -d '' sz && IFS= read -r -d '' mt; do
+  isdir=0
+  islink=0
+  if [ "$y" = "d" ]; then
+    isdir=1
+  elif [ "$y" = "l" ]; then
+    islink=1
+    if [ -d "$p" ]; then
+      isdir=1
+      s=$(stat -L -c '%s|%Y' -- "$p" 2>/dev/null) && { sz=${s%%|*}; mt=${s#*|}; }
+    fi
+  fi
+  mt=${mt%%.*}
+  printf '%s\0%s\0%s\0%s\0%s\0' "$name" "$isdir" "$islink" "$sz" "$mt"
+done
+"#;
+
+const SHELL_LIST_ENTRIES_SCRIPT: &str = r#"dir=__PATH__
+if [ ! -d "$dir" ]; then
+  if [ -L "$dir" ] || [ -e "$dir" ]; then exit 20; else exit 44; fi
+fi
+if [ ! -r "$dir" ] || [ ! -x "$dir" ]; then exit 13; fi
+LC_ALL=C find "$dir" -mindepth 1 -maxdepth 1 -printf '%f\0%y\0'
+"#;
+
+const SHELL_DIR_STATS_SCRIPT: &str = r#"p=__PATH__
+if [ ! -d "$p" ]; then exit 20; fi
+LC_ALL=C find "$p" -mindepth 1 -printf '%y\0%s\0' 2>/dev/null || true
+"#;
 
 struct SftpHandler;
 
@@ -417,7 +841,7 @@ async fn connect(target: &SftpTarget) -> AppResult<SftpConn> {
         return Err(AppError::new(code, message));
     }
 
-    let channel = handle
+    let mut channel = handle
         .channel_open_session()
         .await
         .map_err(map_russh_error)?;
@@ -425,6 +849,22 @@ async fn connect(target: &SftpTarget) -> AppResult<SftpConn> {
         .request_subsystem(true, "sftp")
         .await
         .map_err(map_russh_error)?;
+    // russh 的 request_subsystem 只送出請求，不會等待伺服器回應；
+    // 必須先確認子系統成功開啟，否則後續 SftpSession 初始化只會卡到逾時。
+    let subsystem_ok = match tokio::time::timeout(Duration::from_secs(8), channel.wait()).await {
+        Ok(Some(russh::ChannelMsg::Success)) => true,
+        _ => false,
+    };
+    if !subsystem_ok {
+        // 伺服器未啟用 SFTP 子系統（例如 Synology DSM 未勾選 SFTP 服務）時，
+        // 自動退回 SSH Shell / SCP 模式（透過 exec 通道執行指令與傳輸檔案），
+        // 與 WinSCP 使用 SCP 協定的相容性相同。
+        let _ = channel.close().await;
+        return Ok(SftpConn {
+            sftp: None,
+            handle,
+        });
+    }
     let sftp_config = russh_sftp::client::Config {
         request_timeout_secs: 10,
         ..Default::default()
@@ -437,19 +877,35 @@ async fn connect(target: &SftpTarget) -> AppResult<SftpConn> {
     .map_err(|_| AppError::new("NETWORK_OFFLINE", "SFTP 初始化逾時"))?
     .map_err(map_sftp_error)?;
 
-    Ok(SftpConn { sftp, handle })
+    Ok(SftpConn {
+        sftp: Some(sftp),
+        handle,
+    })
 }
 
 async fn conn_for(key: &str) -> AppResult<SharedConn> {
     if let Some(conn) = conns().lock().await.get(key).cloned() {
         return Ok(conn);
     }
-    let target = targets()
-        .lock()
-        .unwrap()
-        .get(key)
-        .cloned()
-        .ok_or_else(|| AppError::new("NOT_FOUND", format!("SFTP 位置尚未連線：{key}")))?;
+    let target = match targets().lock().unwrap().get(key).cloned() {
+        Some(target) => target,
+        None => {
+            // 直接輸入 sftp://user@host[:port]/path 時，尚未儲存成網路位置，
+            // 依 authority 自動建立預設目標（使用預設金鑰或後續提示密碼）。
+            let parts = parse_address(&format!("sftp://{key}/"), None)?;
+            let target = SftpTarget {
+                host: parts.host,
+                port: parts.port,
+                username: parts.username,
+                password: None,
+            };
+            targets()
+                .lock()
+                .unwrap()
+                .insert(key.to_string(), target.clone());
+            target
+        }
+    };
     let conn = connect(&target).await?;
     let shared = Arc::new(tokio::sync::Mutex::new(conn));
     conns()
@@ -527,9 +983,20 @@ pub async fn mount(location: &NetworkLocation, password: Option<String>) -> AppR
     };
 
     // 驗證遠端路徑存在
-    if let Err(err) = conn.sftp.metadata(&parts.remote).await {
-        let app_err = map_sftp_error(err);
-        return Err(app_err);
+    if let Some(sftp) = conn.sftp.as_ref() {
+        if let Err(err) = sftp.metadata(&parts.remote).await {
+            return Err(map_sftp_error(err));
+        }
+    } else {
+        match conn.shell_stat(&parts.remote).await? {
+            Some(_) => {}
+            None => {
+                return Err(AppError::new(
+                    "NOT_FOUND",
+                    format!("遠端路徑不存在：{}", parts.remote),
+                ));
+            }
+        }
     }
 
     conns()
@@ -579,51 +1046,98 @@ pub async fn list_dir(path: &str, fields: Option<ListFields>) -> AppResult<DirLi
     });
 
     let result: AppResult<DirListing> = async {
-        let read_dir = guard
-            .sftp
-            .read_dir(&parsed.remote)
-            .await
-            .map_err(map_sftp_error)?;
         let mut entries: Vec<DirEntryInfo> = Vec::new();
         let mut truncated = false;
-        for entry in read_dir {
-            if entries.len() >= 50_000 {
-                truncated = true;
-                break;
+        if guard.is_scp() {
+            let script = SHELL_LIST_DIR_SCRIPT.replace("__PATH__", &sh_quote(&parsed.remote));
+            let out = guard.shell_exec(&script).await?;
+            if out.status != Some(0) {
+                return Err(shell_script_error(&out));
             }
-            let name = entry.file_name();
-            if name == "." || name == ".." {
-                continue;
-            }
-            let mut attrs = entry.metadata();
-            let child_remote = join_remote(&parsed.remote, &name);
-            let mut is_dir = attrs.is_dir();
-            let mut is_symlink = attrs.is_symlink();
-            if is_symlink {
-                if let Ok(target) = guard.sftp.metadata(&child_remote).await {
-                    is_dir = target.is_dir();
-                    attrs = target;
-                    is_symlink = true;
+            let raw = out.stdout;
+            let parts: Vec<&[u8]> = raw.split(|&b| b == 0).collect();
+            for chunk in parts.chunks_exact(5) {
+                if chunk.iter().all(|f| f.is_empty()) {
+                    continue;
                 }
+                let name = String::from_utf8_lossy(chunk[0]).into_owned();
+                if name == "." || name == ".." {
+                    continue;
+                }
+                if entries.len() >= 50_000 {
+                    truncated = true;
+                    break;
+                }
+                let is_dir = chunk[1] == b"1";
+                let is_symlink = chunk[2] == b"1";
+                let size = std::str::from_utf8(chunk[3])
+                    .ok()
+                    .and_then(|s| s.trim().parse::<u64>().ok())
+                    .unwrap_or(0);
+                let mtime = std::str::from_utf8(chunk[4])
+                    .ok()
+                    .and_then(|s| s.trim().parse::<i64>().ok());
+                let child_remote = join_remote(&parsed.remote, &name);
+                entries.push(DirEntryInfo {
+                    path: pseudo_path(&parsed.authority, &child_remote),
+                    name: name.clone(),
+                    is_dir,
+                    is_symlink,
+                    is_hidden: entry_hidden(&name),
+                    size: if wanted.size && !is_dir { size } else { 0 },
+                    modified: if wanted.modified {
+                        mtime.map(|s| s.max(0) as u64 * 1000)
+                    } else {
+                        None
+                    },
+                    extension: extension_of_name(&name, is_dir),
+                });
             }
-            entries.push(DirEntryInfo {
-                path: pseudo_path(&parsed.authority, &child_remote),
-                name: name.clone(),
-                is_dir,
-                is_symlink,
-                is_hidden: entry_hidden(&name),
-                size: if wanted.size && !is_dir {
-                    attrs.size.unwrap_or(0)
-                } else {
-                    0
-                },
-                modified: if wanted.modified {
-                    modified_ms(&attrs)
-                } else {
-                    None
-                },
-                extension: extension_of_name(&name, is_dir),
-            });
+        } else {
+            let read_dir = guard
+                .sftp_ref()
+                .read_dir(&parsed.remote)
+                .await
+                .map_err(map_sftp_error)?;
+            for entry in read_dir {
+                if entries.len() >= 50_000 {
+                    truncated = true;
+                    break;
+                }
+                let name = entry.file_name();
+                if name == "." || name == ".." {
+                    continue;
+                }
+                let mut attrs = entry.metadata();
+                let child_remote = join_remote(&parsed.remote, &name);
+                let mut is_dir = attrs.is_dir();
+                let mut is_symlink = attrs.is_symlink();
+                if is_symlink {
+                    if let Ok(target) = guard.sftp_ref().metadata(&child_remote).await {
+                        is_dir = target.is_dir();
+                        attrs = target;
+                        is_symlink = true;
+                    }
+                }
+                entries.push(DirEntryInfo {
+                    path: pseudo_path(&parsed.authority, &child_remote),
+                    name: name.clone(),
+                    is_dir,
+                    is_symlink,
+                    is_hidden: entry_hidden(&name),
+                    size: if wanted.size && !is_dir {
+                        attrs.size.unwrap_or(0)
+                    } else {
+                        0
+                    },
+                    modified: if wanted.modified {
+                        modified_ms(&attrs)
+                    } else {
+                        None
+                    },
+                    extension: extension_of_name(&name, is_dir),
+                });
+            }
         }
         entries.sort_by_cached_key(|entry| (!entry.is_dir, entry.name.to_lowercase()));
         let parent = parent_remote(&parsed.remote)
@@ -650,12 +1164,23 @@ pub async fn mkdir(parent: &str, name: &str) -> AppResult<String> {
     let conn = conn_for(&parsed.key).await?;
     let guard = conn.lock().await;
     let result: AppResult<String> = async {
-        if guard.sftp.metadata(&child_remote).await.is_ok() {
+        if guard.is_scp() {
+            if guard.shell_exists(&child_remote).await? {
+                return Err(AppError::new("ALREADY_EXISTS", "already exists")
+                    .with_params(serde_json::json!({ "name": name })));
+            }
+            let out = guard
+                .shell_exec(&format!("mkdir -- {}", sh_quote(&child_remote)))
+                .await?;
+            out.into_ok()?;
+            return Ok(pseudo_path(&parsed.authority, &child_remote));
+        }
+        if guard.sftp_ref().metadata(&child_remote).await.is_ok() {
             return Err(AppError::new("ALREADY_EXISTS", "already exists")
                 .with_params(serde_json::json!({ "name": name })));
         }
         guard
-            .sftp
+            .sftp_ref()
             .create_dir(&child_remote)
             .await
             .map_err(map_sftp_error)?;
@@ -682,17 +1207,35 @@ pub async fn rename(path: &str, new_name: &str) -> AppResult<String> {
     let conn = conn_for(&parsed.key).await?;
     let guard = conn.lock().await;
     let result: AppResult<String> = async {
+        if guard.is_scp() {
+            if guard.shell_kind(&parsed.remote).await? == ShellKind::Missing {
+                return Err(AppError::new("NOT_FOUND", format!("遠端路徑不存在：{}", parsed.remote)));
+            }
+            if guard.shell_exists(&dest_remote).await? {
+                return Err(AppError::new("ALREADY_EXISTS", "already exists")
+                    .with_params(serde_json::json!({ "name": new_name })));
+            }
+            let out = guard
+                .shell_exec(&format!(
+                    "mv -- {} {}",
+                    sh_quote(&parsed.remote),
+                    sh_quote(&dest_remote)
+                ))
+                .await?;
+            out.into_ok()?;
+            return Ok(pseudo_path(&parsed.authority, &dest_remote));
+        }
         guard
-            .sftp
+            .sftp_ref()
             .symlink_metadata(&parsed.remote)
             .await
             .map_err(map_sftp_error)?;
-        if guard.sftp.symlink_metadata(&dest_remote).await.is_ok() {
+        if guard.sftp_ref().symlink_metadata(&dest_remote).await.is_ok() {
             return Err(AppError::new("ALREADY_EXISTS", "already exists")
                 .with_params(serde_json::json!({ "name": new_name })));
         }
         guard
-            .sftp
+            .sftp_ref()
             .rename(&parsed.remote, &dest_remote)
             .await
             .map_err(map_sftp_error)?;
@@ -711,8 +1254,11 @@ pub async fn remove_any(path: &str) -> AppResult<()> {
     let conn = conn_for(&parsed.key).await?;
     let guard = conn.lock().await;
     let result: AppResult<()> = async {
+        if guard.is_scp() {
+            return guard.shell_remove(&parsed.remote).await;
+        }
         let meta = guard
-            .sftp
+            .sftp_ref()
             .symlink_metadata(&parsed.remote)
             .await
             .map_err(map_sftp_error)?;
@@ -723,7 +1269,7 @@ pub async fn remove_any(path: &str) -> AppResult<()> {
             while let Some(dir) = stack.pop() {
                 dirs.push(dir.clone());
                 let entries = guard
-                    .sftp
+                    .sftp_ref()
                     .read_dir(&dir)
                     .await
                     .map_err(map_sftp_error)?;
@@ -743,21 +1289,21 @@ pub async fn remove_any(path: &str) -> AppResult<()> {
             }
             for file in files {
                 guard
-                    .sftp
+                    .sftp_ref()
                     .remove_file(&file)
                     .await
                     .map_err(map_sftp_error)?;
             }
             for dir in dirs.into_iter().rev() {
                 guard
-                    .sftp
+                    .sftp_ref()
                     .remove_dir(&dir)
                     .await
                     .map_err(map_sftp_error)?;
             }
         } else {
             guard
-                .sftp
+                .sftp_ref()
                 .remove_file(&parsed.remote)
                 .await
                 .map_err(map_sftp_error)?;
@@ -783,7 +1329,16 @@ pub async fn check_conflicts(sources: &[String], dest_dir: &str) -> AppResult<Ve
                 continue;
             };
             let dest_remote = join_remote(&dest.remote, &name);
-            if let Ok(meta) = guard.sftp.symlink_metadata(&dest_remote).await {
+            if guard.is_scp() {
+                let kind = guard.shell_kind(&dest_remote).await?;
+                if kind != ShellKind::Missing {
+                    conflicts.push(ConflictInfo {
+                        name,
+                        dest_path: pseudo_path(&dest.authority, &dest_remote),
+                        is_dir: kind == ShellKind::Dir,
+                    });
+                }
+            } else if let Ok(meta) = guard.sftp_ref().symlink_metadata(&dest_remote).await {
                 conflicts.push(ConflictInfo {
                     name,
                     dest_path: pseudo_path(&dest.authority, &dest_remote),
@@ -812,20 +1367,48 @@ pub async fn get_file_info(path: &str) -> AppResult<FileInfo> {
     let conn = conn_for(&parsed.key).await?;
     let guard = conn.lock().await;
     let result: AppResult<FileInfo> = async {
+        if guard.is_scp() {
+            let Some(st) = guard.shell_stat(&parsed.remote).await? else {
+                return Err(AppError::new(
+                    "NOT_FOUND",
+                    format!("遠端路徑不存在：{}", parsed.remote),
+                ));
+            };
+            let name = file_name_remote(&parsed.remote).unwrap_or_else(|| parsed.remote.clone());
+            let is_dir = st.is_dir;
+            return Ok(FileInfo {
+                is_hidden: entry_hidden(&name),
+                name,
+                path: pseudo_path(&parsed.authority, &parsed.remote),
+                is_dir,
+                is_symlink: st.is_symlink,
+                size: if is_dir { 0 } else { st.size },
+                created: None,
+                modified: st.modified_ms,
+                accessed: st.accessed_ms,
+                readonly: st.readonly,
+                extension: extension_of_name(
+                    &file_name_remote(&parsed.remote).unwrap_or_default(),
+                    is_dir,
+                ),
+                mode: st.mode,
+                link_target: st.link_target,
+            });
+        }
         let link_meta = guard
-            .sftp
+            .sftp_ref()
             .symlink_metadata(&parsed.remote)
             .await
             .map_err(map_sftp_error)?;
         let is_symlink = link_meta.is_symlink();
         let link_target = if is_symlink {
-            guard.sftp.read_link(&parsed.remote).await.ok()
+            guard.sftp_ref().read_link(&parsed.remote).await.ok()
         } else {
             None
         };
         let meta = if is_symlink {
             guard
-                .sftp
+                .sftp_ref()
                 .metadata(&parsed.remote)
                 .await
                 .unwrap_or(link_meta)
@@ -870,8 +1453,50 @@ pub async fn dir_stats(path: &str) -> AppResult<DirStats> {
     let conn = conn_for(&parsed.key).await?;
     let guard = conn.lock().await;
     let result: AppResult<DirStats> = async {
+        if guard.is_scp() {
+            let Some(st) = guard.shell_stat(&parsed.remote).await? else {
+                return Err(AppError::new(
+                    "NOT_FOUND",
+                    format!("遠端路徑不存在：{}", parsed.remote),
+                ));
+            };
+            if !st.is_dir {
+                return Ok(DirStats {
+                    files: 1,
+                    folders: 0,
+                    size: st.size,
+                });
+            }
+            let script = SHELL_DIR_STATS_SCRIPT.replace("__PATH__", &sh_quote(&parsed.remote));
+            let out = guard.shell_exec(&script).await?;
+            if out.status != Some(0) {
+                return Err(shell_script_error(&out));
+            }
+            let raw = out.stdout;
+            let parts: Vec<&[u8]> = raw.split(|&b| b == 0).collect();
+            let mut stats = DirStats::default();
+            for chunk in parts.chunks_exact(2) {
+                if chunk[0].is_empty() && chunk[1].is_empty() {
+                    continue;
+                }
+                let kind = chunk[0].first().copied().unwrap_or(b'?');
+                let size = std::str::from_utf8(chunk[1])
+                    .ok()
+                    .and_then(|s| s.trim().parse::<u64>().ok())
+                    .unwrap_or(0);
+                if kind == b'l' {
+                    stats.files += 1;
+                } else if kind == b'd' {
+                    stats.folders += 1;
+                } else {
+                    stats.files += 1;
+                    stats.size = stats.size.saturating_add(size);
+                }
+            }
+            return Ok(stats);
+        }
         let meta = guard
-            .sftp
+            .sftp_ref()
             .metadata(&parsed.remote)
             .await
             .map_err(map_sftp_error)?;
@@ -885,7 +1510,7 @@ pub async fn dir_stats(path: &str) -> AppResult<DirStats> {
         let mut stats = DirStats::default();
         let mut stack = vec![parsed.remote.clone()];
         while let Some(dir) = stack.pop() {
-            let Ok(entries) = guard.sftp.read_dir(&dir).await else {
+            let Ok(entries) = guard.sftp_ref().read_dir(&dir).await else {
                 continue;
             };
             for entry in entries {
@@ -923,8 +1548,23 @@ pub async fn read_file_bytes(path: &str, max: u64) -> AppResult<Vec<u8>> {
     let conn = conn_for(&parsed.key).await?;
     let guard = conn.lock().await;
     let result: AppResult<Vec<u8>> = async {
+        if guard.is_scp() {
+            let out = guard
+                .shell_exec(&format!("head -c {} -- {}", max, sh_quote(&parsed.remote)))
+                .await?;
+            let found = guard.shell_kind(&parsed.remote).await?;
+            if found == ShellKind::Missing {
+                // 讓 head 的錯誤訊息走一般錯誤對應
+                return Err(shell_error(&out.stderr, out.status));
+            }
+            let mut bytes = out.into_ok()?;
+            if bytes.len() as u64 > max {
+                bytes.truncate(max as usize);
+            }
+            return Ok(bytes);
+        }
         let mut file = guard
-            .sftp
+            .sftp_ref()
             .open_with_flags(&parsed.remote, OpenFlags::READ)
             .await
             .map_err(map_sftp_error)?;
@@ -960,8 +1600,17 @@ pub async fn remote_size(path: &str) -> AppResult<u64> {
     let conn = conn_for(&parsed.key).await?;
     let guard = conn.lock().await;
     let result: AppResult<u64> = async {
+        if guard.is_scp() {
+            let Some(st) = guard.shell_stat(&parsed.remote).await? else {
+                return Err(AppError::new(
+                    "NOT_FOUND",
+                    format!("遠端路徑不存在：{}", parsed.remote),
+                ));
+            };
+            return Ok(st.size);
+        }
         let meta = guard
-            .sftp
+            .sftp_ref()
             .metadata(&parsed.remote)
             .await
             .map_err(map_sftp_error)?;
@@ -993,41 +1642,9 @@ pub async fn materialize_local(path: &str) -> AppResult<PathBuf> {
         .map_err(|err| AppError::from_io(&err, Some(&dir)))?;
     let local_path = dir.join(name);
 
-    let conn = conn_for(&parsed.key).await?;
-    let guard = conn.lock().await;
-    let result: AppResult<PathBuf> = async {
-        let mut remote = guard
-            .sftp
-            .open_with_flags(&parsed.remote, OpenFlags::READ)
-            .await
-            .map_err(map_sftp_error)?;
-        let mut local = std::fs::File::create(&local_path)
-            .map_err(|err| AppError::from_io(&err, Some(&local_path)))?;
-        let mut buf = vec![0u8; 64 * 1024];
-        loop {
-            let n = remote
-                .read(&mut buf)
-                .await
-                .map_err(map_io_error)?;
-            if n == 0 {
-                break;
-            }
-            use std::io::Write;
-            local
-                .write_all(&buf[..n])
-                .map_err(|err| AppError::from_io(&err, Some(&local_path)))?;
-        }
-        use std::io::Write;
-        local.flush().ok();
-        let _ = remote.shutdown().await;
-        Ok(local_path.clone())
-    }
-    .await;
-    drop(guard);
-    if let Err(err) = &result {
-        invalidate_if_network(&parsed.key, err).await;
-    }
-    result
+    let cancel = AtomicBool::new(false);
+    copy_sftp_file_to_local(path, &local_path, &cancel).await?;
+    Ok(local_path)
 }
 
 // ============================================================================
@@ -1060,7 +1677,15 @@ pub fn name_of(path: &str) -> Option<String> {
 async fn remote_stat(conn: &SharedConn, remote: &str) -> Option<bool> {
     // Some(true)=dir, Some(false)=file/other, None=not exists
     let guard = conn.lock().await;
-    match guard.sftp.symlink_metadata(remote).await {
+    if guard.is_scp() {
+        return match guard.shell_kind(remote).await {
+            Ok(ShellKind::Dir) => Some(true),
+            Ok(ShellKind::Missing) => None,
+            Ok(_) => Some(false),
+            Err(_) => None,
+        };
+    }
+    match guard.sftp_ref().symlink_metadata(remote).await {
         Ok(meta) => Some(meta.is_dir() && !meta.is_symlink()),
         Err(_) => None,
     }
@@ -1070,7 +1695,12 @@ pub async fn remote_exists(path: &str) -> AppResult<bool> {
     let parsed = parse_path(path)?;
     let conn = conn_for(&parsed.key).await?;
     let guard = conn.lock().await;
-    let res = guard.sftp.symlink_metadata(&parsed.remote).await;
+    if guard.is_scp() {
+        let res = guard.shell_exists(&parsed.remote).await;
+        drop(guard);
+        return res;
+    }
+    let res = guard.sftp_ref().symlink_metadata(&parsed.remote).await;
     drop(guard);
     match res {
         Ok(_) => Ok(true),
@@ -1083,8 +1713,14 @@ pub async fn remote_exists(path: &str) -> AppResult<bool> {
 
 pub async fn create_dir_hash(conn: &SharedConn, remote: &str) -> AppResult<()> {
     let guard = conn.lock().await;
+    if guard.is_scp() {
+        let out = guard
+            .shell_exec(&format!("mkdir -- {}", sh_quote(remote)))
+            .await?;
+        return out.into_ok().map(|_| ());
+    }
     guard
-        .sftp
+        .sftp_ref()
         .create_dir(remote)
         .await
         .map_err(map_sftp_error)
@@ -1093,7 +1729,7 @@ pub async fn create_dir_hash(conn: &SharedConn, remote: &str) -> AppResult<()> {
 async fn sftp_remove_file(conn: &SharedConn, remote: &str) -> AppResult<()> {
     let guard = conn.lock().await;
     guard
-        .sftp
+        .sftp_ref()
         .remove_file(remote)
         .await
         .map_err(map_sftp_error)
@@ -1102,7 +1738,7 @@ async fn sftp_remove_file(conn: &SharedConn, remote: &str) -> AppResult<()> {
 async fn sftp_remove_dir(conn: &SharedConn, remote: &str) -> AppResult<()> {
     let guard = conn.lock().await;
     guard
-        .sftp
+        .sftp_ref()
         .remove_dir(remote)
         .await
         .map_err(map_sftp_error)
@@ -1111,8 +1747,11 @@ async fn sftp_remove_dir(conn: &SharedConn, remote: &str) -> AppResult<()> {
 pub async fn remove_remote_entry(conn: &SharedConn, remote: &str) -> AppResult<()> {
     let meta = {
         let guard = conn.lock().await;
+        if guard.is_scp() {
+            return guard.shell_remove(remote).await;
+        }
         guard
-            .sftp
+            .sftp_ref()
             .symlink_metadata(remote)
             .await
             .map_err(map_sftp_error)?
@@ -1126,7 +1765,7 @@ pub async fn remove_remote_entry(conn: &SharedConn, remote: &str) -> AppResult<(
             let entries = {
                 let guard = conn.lock().await;
                 guard
-                    .sftp
+                    .sftp_ref()
                     .read_dir(&dir)
                     .await
                     .map_err(map_sftp_error)?
@@ -1165,11 +1804,22 @@ pub async fn rename_remote(from: &str, to: &str) -> AppResult<()> {
     }
     let conn = conn_for(&from_p.key).await?;
     let guard = conn.lock().await;
-    let res = guard
-        .sftp
-        .rename(&from_p.remote, &to_p.remote)
-        .await
-        .map_err(map_sftp_error);
+    let res = if guard.is_scp() {
+        guard
+            .shell_exec(&format!(
+                "mv -- {} {}",
+                sh_quote(&from_p.remote),
+                sh_quote(&to_p.remote)
+            ))
+            .await
+            .and_then(|out| out.into_ok().map(|_| ()))
+    } else {
+        guard
+            .sftp_ref()
+            .rename(&from_p.remote, &to_p.remote)
+            .await
+            .map_err(map_sftp_error)
+    };
     drop(guard);
     if let Err(err) = &res {
         invalidate_if_network(&from_p.key, err).await;
@@ -1186,8 +1836,24 @@ pub async fn copy_sftp_file_to_local(
     let conn = conn_for(&parsed.key).await?;
     let guard = conn.lock().await;
     let result: AppResult<u64> = async {
+        use std::io::Write;
+        if guard.is_scp() {
+            let mut local = std::fs::File::create(local_path)
+                .map_err(|err| AppError::from_io(&err, Some(local_path)))?;
+            let res = guard
+                .shell_download_to(&parsed.remote, cancel, |chunk| {
+                    local
+                        .write_all(chunk)
+                        .map_err(|err| AppError::from_io(&err, Some(local_path)))
+                })
+                .await;
+            if res.is_ok() {
+                local.flush().ok();
+            }
+            return res;
+        }
         let mut remote = guard
-            .sftp
+            .sftp_ref()
             .open_with_flags(&parsed.remote, OpenFlags::READ)
             .await
             .map_err(map_sftp_error)?;
@@ -1206,13 +1872,11 @@ pub async fn copy_sftp_file_to_local(
             if n == 0 {
                 break;
             }
-            use std::io::Write;
             local
                 .write_all(&buf[..n])
                 .map_err(|err| AppError::from_io(&err, Some(local_path)))?;
             total += n as u64;
         }
-        use std::io::Write;
         local.flush().ok();
         let _ = remote.shutdown().await;
         Ok(total)
@@ -1234,10 +1898,15 @@ pub async fn copy_local_file_to_sftp(
     let conn = conn_for(&parsed.key).await?;
     let guard = conn.lock().await;
     let result: AppResult<u64> = async {
+        if guard.is_scp() {
+            return guard
+                .shell_upload_from(&parsed.remote, cancel, local_path)
+                .await;
+        }
         let mut local = std::fs::File::open(local_path)
             .map_err(|err| AppError::from_io(&err, Some(local_path)))?;
         let mut remote = guard
-            .sftp
+            .sftp_ref()
             .open_with_flags(
                 &parsed.remote,
                 OpenFlags::WRITE | OpenFlags::CREATE | OpenFlags::TRUNCATE,
@@ -1288,17 +1957,64 @@ pub async fn copy_sftp_file_to_sftp(
     } else {
         conn_for(&dest.key).await?
     };
+    // Shell/SCP 模式：同伺服器直接 cp；跨伺服器則先下載到暫存檔再上傳。
+    if src.key == dest.key {
+        let guard = src_conn.lock().await;
+        if guard.is_scp() {
+            check_cancel(cancel)?;
+            let size = guard
+                .shell_stat(&src.remote)
+                .await?
+                .map(|s| s.size)
+                .unwrap_or(0);
+            let out = guard
+                .shell_exec(&format!(
+                    "cp -- {} {}",
+                    sh_quote(&src.remote),
+                    sh_quote(&dest.remote)
+                ))
+                .await?;
+            out.into_ok()?;
+            check_cancel(cancel)?;
+            return Ok(size);
+        }
+    } else {
+        let src_scp = { src_conn.lock().await.is_scp() };
+        let dest_scp = { dest_conn.lock().await.is_scp() };
+        if src_scp || dest_scp {
+            check_cancel(cancel)?;
+            let nonce = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            let tmp = std::env::temp_dir().join(format!(
+                "filemgra-sftp-copy-{}-{}.tmp",
+                std::process::id(),
+                nonce
+            ));
+            let result = async {
+                copy_sftp_file_to_local(src_path, &tmp, cancel).await?;
+                copy_local_file_to_sftp(&tmp, dest_path, cancel).await
+            }
+            .await;
+            let _ = std::fs::remove_file(&tmp);
+            if let Err(err) = &result {
+                invalidate_if_network(&src.key, err).await;
+            }
+            return result;
+        }
+    }
     if src.key == dest.key {
         // 同一條連線：鎖一次即可避免死鎖
         let guard = src_conn.lock().await;
         let result: AppResult<u64> = async {
             let mut reader = guard
-                .sftp
+                .sftp_ref()
                 .open_with_flags(&src.remote, OpenFlags::READ)
                 .await
                 .map_err(map_sftp_error)?;
             let mut writer = guard
-                .sftp
+                .sftp_ref()
                 .open_with_flags(
                     &dest.remote,
                     OpenFlags::WRITE | OpenFlags::CREATE | OpenFlags::TRUNCATE,
@@ -1340,12 +2056,12 @@ pub async fn copy_sftp_file_to_sftp(
         let dest_guard = dest_conn.lock().await;
         let result: AppResult<u64> = async {
             let mut reader = src_guard
-                .sftp
+                .sftp_ref()
                 .open_with_flags(&src.remote, OpenFlags::READ)
                 .await
                 .map_err(map_sftp_error)?;
             let mut writer = dest_guard
-                .sftp
+                .sftp_ref()
                 .open_with_flags(
                     &dest.remote,
                     OpenFlags::WRITE | OpenFlags::CREATE | OpenFlags::TRUNCATE,
@@ -1392,8 +2108,31 @@ pub async fn list_entries_raw(path: &str) -> AppResult<Vec<(String, bool, bool)>
     let conn = conn_for(&parsed.key).await?;
     let guard = conn.lock().await;
     let result: AppResult<Vec<(String, bool, bool)>> = async {
+        if guard.is_scp() {
+            let script =
+                SHELL_LIST_ENTRIES_SCRIPT.replace("__PATH__", &sh_quote(&parsed.remote));
+            let out = guard.shell_exec(&script).await?;
+            if out.status != Some(0) {
+                return Err(shell_script_error(&out));
+            }
+            let raw = out.stdout;
+            let parts: Vec<&[u8]> = raw.split(|&b| b == 0).collect();
+            let mut out = Vec::new();
+            for chunk in parts.chunks_exact(2) {
+                if chunk[0].is_empty() && chunk[1].is_empty() {
+                    continue;
+                }
+                let name = String::from_utf8_lossy(chunk[0]).into_owned();
+                if name == "." || name == ".." {
+                    continue;
+                }
+                let kind = chunk[1].first().copied().unwrap_or(b'?');
+                out.push((name, kind == b'd', kind == b'l'));
+            }
+            return Ok(out);
+        }
         let entries = guard
-            .sftp
+            .sftp_ref()
             .read_dir(&parsed.remote)
             .await
             .map_err(map_sftp_error)?;
@@ -1425,7 +2164,14 @@ pub async fn is_remote_dir(path: &str) -> AppResult<Option<bool>> {
     let parsed = parse_path(path)?;
     let conn = conn_for(&parsed.key).await?;
     let guard = conn.lock().await;
-    match guard.sftp.symlink_metadata(&parsed.remote).await {
+    if guard.is_scp() {
+        return match guard.shell_kind(&parsed.remote).await? {
+            ShellKind::Dir => Ok(Some(true)),
+            ShellKind::Symlink | ShellKind::File => Ok(Some(false)),
+            ShellKind::Missing => Ok(None),
+        };
+    }
+    match guard.sftp_ref().symlink_metadata(&parsed.remote).await {
         Ok(meta) => Ok(Some(meta.is_dir() && !meta.is_symlink())),
         Err(SftpClientError::Status(status)) if status.status_code == StatusCode::NoSuchFile => {
             Ok(None)
@@ -1448,14 +2194,21 @@ pub async fn create_remote_dir_all(path: &str) -> AppResult<()> {
     }
     let mut current = String::new();
     let guard = conn.lock().await;
+    if guard.is_scp() {
+        let out = guard
+            .shell_exec(&format!("mkdir -p -- {}", sh_quote(&remote)))
+            .await?;
+        out.into_ok()?;
+        return Ok(());
+    }
     for part in parts.drain(..) {
         current.push('/');
         current.push_str(part);
-        if guard.sftp.symlink_metadata(&current).await.is_ok() {
+        if guard.sftp_ref().symlink_metadata(&current).await.is_ok() {
             continue;
         }
         guard
-            .sftp
+            .sftp_ref()
             .create_dir(&current)
             .await
             .map_err(map_sftp_error)?;

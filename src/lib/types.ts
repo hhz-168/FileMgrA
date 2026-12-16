@@ -307,6 +307,7 @@ export type DialogState =
       placeholder?: string;
       confirmLabel?: string;
       password?: boolean;
+      allowEmpty?: boolean;
     }
   | { type: "properties"; path: string }
   | { type: "launchers" }
