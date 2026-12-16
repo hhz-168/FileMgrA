@@ -1363,8 +1363,10 @@ class AppState {
     const pane = this.getPane(paneId);
     if (!pane) return;
     const basePath = path ?? this.getActiveTab(paneId)?.path ?? this.systemDirs?.home ?? "/";
-    const tab = this.createTab(basePath);
-    pane.tabs.push(tab);
+    const created = this.createTab(basePath);
+    pane.tabs.push(created);
+    // 從 reactive 陣列取回代理物件，後續 loadTab 的變更才會觸發 UI 更新
+    const tab = pane.tabs[pane.tabs.length - 1] ?? created;
     if (activate) {
       pane.activeTabId = tab.id;
       this.activatePane(paneId);
