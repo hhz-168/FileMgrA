@@ -86,10 +86,15 @@ function layoutCount(layout: LayoutPreset): number {
 
 export const ALL_LAYOUTS: LayoutPreset[] = ["1", "2v", "2h", "3v", "4v", "4grid"];
 
+/// 一般目錄檢視可勾選的欄位（"dir" 為進階搜尋限定，不在此清單）
 export const ALL_COLUMNS: ColumnKey[] = ["name", "size", "modified", "type"];
+
+/// 所有需要記住欄寬的欄位（包含進階搜尋限定的 "dir"）
+export const ALL_WIDTH_COLUMNS: ColumnKey[] = ["name", "dir", "size", "modified", "type"];
 
 export const COLUMN_MIN_WIDTH: Record<ColumnKey, number> = {
   name: 120,
+  dir: 80,
   size: 56,
   modified: 72,
   type: 56,
@@ -99,6 +104,7 @@ export const COLUMN_MAX_WIDTH = 640;
 
 export const DEFAULT_COLUMN_WIDTHS: ColumnWidths = {
   name: 280,
+  dir: 220,
   size: 96,
   modified: 150,
   type: 96,
@@ -258,7 +264,7 @@ class AppState {
     if (saved.columnWidths && typeof saved.columnWidths === "object") {
       const rawWidths = saved.columnWidths as Record<string, unknown>;
       const widths: ColumnWidths = { ...DEFAULT_COLUMN_WIDTHS };
-      for (const key of ALL_COLUMNS) {
+      for (const key of ALL_WIDTH_COLUMNS) {
         const value = Number(rawWidths[key]);
         if (Number.isFinite(value) && value > 0) {
           widths[key] = Math.max(COLUMN_MIN_WIDTH[key], Math.min(COLUMN_MAX_WIDTH, value));
@@ -588,6 +594,18 @@ class AppState {
     return this.getEntries(tab);
   }
 
+  /// 目前應顯示的欄位。進階搜尋（含子目錄）會在「名稱」後多出唯讀的「目錄」欄。
+  getDisplayColumns(tab: PaneTab | undefined): ColumnKey[] {
+    if (!tab?.search) return this.visibleColumns;
+    const columns: ColumnKey[] = [];
+    for (const col of this.visibleColumns) {
+      columns.push(col);
+      if (col === "name") columns.push("dir");
+    }
+    if (columns.length === 0) return ["name", "dir"];
+    return columns;
+  }
+
   getEntries(tab: PaneTab): DirEntryInfo[] {
     const listing = tab.listing;
     if (!listing) return EMPTY_ENTRIES;
@@ -611,7 +629,9 @@ class AppState {
     return result;
   }
 
-  toggleSort(tab: PaneTab, key: SortKey) {
+  toggleSort(tab: PaneTab, key: ColumnKey) {
+    // 進階搜尋結果固定依路徑排序，目錄欄也不能排序
+    if (tab.search || key === "dir") return;
     if (tab.sortKey === key) {
       tab.sortDir = (tab.sortDir === "asc" ? "desc" : "asc") as SortDir;
     } else {
@@ -621,6 +641,11 @@ class AppState {
   }
 
   setFilter(tab: PaneTab, value: string) {
+    // 進階搜尋中若修改了關鍵字，回到「只篩選目前目錄」模式
+    if (tab.search && value !== tab.search.query) {
+      if (tab.search.running) void api.cancelSearch(tab.search.id).catch(() => {});
+      tab.search = null;
+    }
     tab.filter = value;
   }
 
@@ -1458,6 +1483,10 @@ class AppState {
       return;
     }
     const searchId = newId("search");
+    tab.filter = q;
+    tab.selection = [];
+    tab.focusPath = null;
+    tab.anchorPath = null;
     tab.search = {
       id: searchId,
       root: tab.path,
@@ -1492,6 +1521,7 @@ class AppState {
       void api.cancelSearch(tab.search.id).catch(() => {});
     }
     tab.search = null;
+    tab.filter = "";
   }
 
   // ---------- 啟動器與網路位置 ----------

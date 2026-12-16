@@ -19,6 +19,7 @@
   } = $props();
 
   let addressInput = $state<HTMLInputElement | null>(null);
+  let filterHint = $state(false);
   let dragOverTabId = $state<string | null>(null);
   let suppressTabClick = false;
   let pendingTabDrag: { x: number; y: number; tabId: string } | null = null;
@@ -301,29 +302,62 @@
         </div>
       {/if}
 
-      <div class="filter-box">
-        <Icon name="search" size={13} />
-        <input
-          class="filter-input"
-          type="text"
-          placeholder={$t("toolbar.filterPlaceholder")}
-          value={tab.filter}
-          spellcheck="false"
-          autocomplete="off"
-          aria-label={$t("toolbar.filterPlaceholder")}
-          oninput={(event) => app.setFilter(tab, event.currentTarget.value)}
-          onkeydown={handleFilterKeydown}
-        />
-        {#if tab.filter}
-          <button
-            type="button"
-            class="icon-btn tiny"
-            title={$t("common.close")}
-            aria-label={$t("common.close")}
-            onclick={clearFilter}
-          >
-            <Icon name="x" size={12} />
-          </button>
+      <div
+        class="filter-wrap"
+        onfocusin={() => (filterHint = true)}
+        onfocusout={(event) => {
+          const next = event.relatedTarget as Node | null;
+          if (!next || !(event.currentTarget as HTMLElement).contains(next)) {
+            filterHint = false;
+          }
+        }}
+      >
+        <div class="filter-box">
+          <Icon name="search" size={13} />
+          <input
+            class="filter-input"
+            type="text"
+            placeholder={$t("toolbar.filterPlaceholder")}
+            value={tab.filter}
+            spellcheck="false"
+            autocomplete="off"
+            aria-label={$t("toolbar.advancedSearchTitle")}
+            oninput={(event) => app.setFilter(tab, event.currentTarget.value)}
+            onkeydown={handleFilterKeydown}
+          />
+          {#if tab.filter.trim() && !tab.search?.running}
+            <button
+              type="button"
+              class="filter-go"
+              title={$t("toolbar.advancedSearchTitle")}
+              aria-label={$t("toolbar.advancedSearchTitle")}
+              onmousedown={(event) => event.preventDefault()}
+              onclick={() => void app.startSearch(tab, tab.filter)}
+            >
+              ⏎
+            </button>
+          {/if}
+          {#if tab.filter}
+            <button
+              type="button"
+              class="icon-btn tiny"
+              title={$t("common.close")}
+              aria-label={$t("common.close")}
+              onclick={clearFilter}
+            >
+              <Icon name="x" size={12} />
+            </button>
+          {/if}
+        </div>
+        {#if filterHint}
+          <div class="filter-hint" role="tooltip">
+            {#if tab.search}
+              <span class="hint-row">{$t("toolbar.filterHintSearch")}</span>
+            {:else}
+              <span class="hint-row">{$t("toolbar.filterHintLocal")}</span>
+              <span class="hint-row hint-accent">{$t("toolbar.filterHintEnter")}</span>
+            {/if}
+          </div>
         {/if}
       </div>
     </div>
@@ -586,15 +620,21 @@
     padding: 0 1px;
   }
 
+  .filter-wrap {
+    position: relative;
+    flex: 0 1 170px;
+    min-width: 70px;
+    width: 170px;
+    height: 28px;
+    margin-left: 3px;
+  }
+
   .filter-box {
     display: flex;
     align-items: center;
     gap: 4px;
-    width: 170px;
-    flex: 0 1 170px;
-    min-width: 70px;
+    width: 100%;
     height: 28px;
-    margin-left: 3px;
     padding: 0 4px 0 7px;
     border: 1px solid var(--border);
     border-radius: var(--radius-sm);
@@ -609,6 +649,64 @@
     background: var(--bg-panel);
     border-color: var(--accent);
     box-shadow: 0 0 0 3px var(--accent-soft);
+  }
+
+  .filter-go {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 20px;
+    height: 20px;
+    flex: none;
+    padding: 0;
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    background: var(--bg-panel);
+    color: var(--text-muted);
+    font-size: 12px;
+    line-height: 1;
+    cursor: pointer;
+    transition:
+      color var(--transition-fast),
+      border-color var(--transition-fast),
+      background var(--transition-fast);
+  }
+
+  .filter-go:hover {
+    color: var(--accent);
+    border-color: var(--accent);
+    background: var(--accent-soft);
+  }
+
+  .filter-hint {
+    position: absolute;
+    top: calc(100% + 5px);
+    right: 0;
+    z-index: 30;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    width: max-content;
+    max-width: 320px;
+    padding: 7px 9px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--bg-elevated);
+    box-shadow: var(--shadow-md);
+    color: var(--text-muted);
+    font-size: 11.5px;
+    line-height: 1.45;
+    white-space: normal;
+    pointer-events: none;
+  }
+
+  .hint-row {
+    display: block;
+  }
+
+  .hint-accent {
+    color: var(--accent);
+    font-weight: 550;
   }
 
   .filter-input {

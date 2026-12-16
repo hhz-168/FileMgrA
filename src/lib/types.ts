@@ -170,7 +170,7 @@ export interface ClipboardFiles {
 
 export type ThemeId = "system" | "light" | "dark" | "midnight" | "forest" | "nord" | "sepia";
 
-export type ColumnKey = "name" | "size" | "modified" | "type";
+export type ColumnKey = "name" | "dir" | "size" | "modified" | "type";
 
 export type ColumnWidths = Record<ColumnKey, number>;
 

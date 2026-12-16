@@ -5,7 +5,7 @@
   import { translateError } from "$lib/i18n";
   import { app } from "$lib/state/app.svelte";
   import type { ColumnKey, DirEntryInfo, PaneTab } from "$lib/types";
-  import { formatDate, formatSize } from "$lib/utils";
+  import { dirname, formatDate, formatSize } from "$lib/utils";
   import Icon from "./Icon.svelte";
   import RenameInput from "./RenameInput.svelte";
 
@@ -45,7 +45,8 @@
   const selectedSet = $derived(new Set(tab.selection));
   const effectiveDropDir = $derived(app.dragHoverDir ?? app.externalDropDir);
 
-  const columns = $derived(app.visibleColumns);
+  const columns = $derived(app.getDisplayColumns(tab));
+  const isSearch = $derived(Boolean(tab.search));
   const widths = $derived(app.columnWidths);
   const gridTemplate = $derived(
     `${columns.map((col) => `${widths[col]}px`).join(" ")} minmax(0, 1fr)`
@@ -86,6 +87,8 @@
 
   function columnLabel(col: ColumnKey): string {
     switch (col) {
+      case "dir":
+        return $t("list.dir");
       case "size":
         return $t("list.size");
       case "modified":
@@ -283,6 +286,8 @@
   }
 
   function sortHeader(key: ColumnKey) {
+    // 進階搜尋結果不可排序
+    if (tab.search || key === "dir") return;
     app.activatePane(paneId);
     app.toggleSort(tab, key);
   }
@@ -444,15 +449,21 @@
       style={isGrid || entries.length === 0 ? undefined : `min-width: ${totalColumnsWidth}px`}
     >
       {#if !isGrid}
-        <div class="list-header" style="grid-template-columns: {gridTemplate}">
+        <div class="list-header" class:search-mode={isSearch} style="grid-template-columns: {gridTemplate}">
           {#each columns as col (col)}
             <div class="hcell" class:right={col === "size"}>
-              <button type="button" class="th" onclick={() => sortHeader(col)}>
-                <span class="th-label">{columnLabel(col)}</span>
-                {#if tab.sortKey === col}
-                  <span class="sort-arrow">{tab.sortDir === "asc" ? "▲" : "▼"}</span>
-                {/if}
-              </button>
+              {#if isSearch}
+                <span class="th static" title={$t("list.searchSortDisabled")}>
+                  <span class="th-label">{columnLabel(col)}</span>
+                </span>
+              {:else}
+                <button type="button" class="th" onclick={() => sortHeader(col)}>
+                  <span class="th-label">{columnLabel(col)}</span>
+                  {#if tab.sortKey === col}
+                    <span class="sort-arrow">{tab.sortDir === "asc" ? "▲" : "▼"}</span>
+                  {/if}
+                </button>
+              {/if}
               <span
                 class="col-resizer"
                 role="separator"
@@ -601,6 +612,8 @@
                       </span>
                     {/if}
                   </span>
+                {:else if col === "dir"}
+                  <span class="dir-cell" title={dirname(entry.path)}>{dirname(entry.path)}</span>
                 {:else if col === "size"}
                   <span class="size-cell">{entry.isDir ? "—" : formatSize(entry.size)}</span>
                 {:else if col === "modified"}
@@ -707,6 +720,19 @@
   .th:hover {
     background: var(--bg-hover);
     color: var(--text-muted);
+  }
+
+  .th.static {
+    cursor: default;
+  }
+
+  .th.static:hover {
+    background: transparent;
+    color: inherit;
+  }
+
+  .list-header.search-mode .th-label {
+    cursor: default;
   }
 
   .sort-arrow {
@@ -844,6 +870,15 @@
     font-size: 10px;
     line-height: 14px;
     padding: 0 5px;
+  }
+
+  .dir-cell {
+    padding: 0 6px;
+    color: var(--text-muted);
+    font-size: 12.5px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   .size-cell {
