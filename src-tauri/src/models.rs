@@ -244,3 +244,11 @@ pub struct CompareResult {
     pub truncated: bool,
     pub lines: Vec<DiffLine>,
 }
+
+/// 系統剪貼簿中的檔案清單（用於與 Finder／檔案總管等互通）
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClipboardFiles {
+    pub paths: Vec<String>,
+    pub cut: bool,
+}

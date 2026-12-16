@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
   AppError,
+  ClipboardFiles,
   ListFields,
   CompareResult,
   ConflictInfo,
@@ -53,6 +54,10 @@ export const api = {
   openInTerminal: (dir: string) => invoke<void>("open_in_terminal", { dir }),
   openDefault: (path: string) => invoke<void>("open_default", { path }),
   revealInFileManager: (path: string) => invoke<void>("reveal_in_file_manager", { path }),
+  writeFileClipboard: (paths: string[], cut: boolean) =>
+    invoke<void>("write_file_clipboard", { paths, cut }),
+  readFileClipboard: () => invoke<ClipboardFiles | null>("read_file_clipboard"),
+  clearFileClipboard: () => invoke<void>("clear_file_clipboard"),
 
   listNetworkLocations: () => invoke<NetworkLocation[]>("list_network_locations"),
   saveNetworkLocation: (input: NetworkLocationInput) =>

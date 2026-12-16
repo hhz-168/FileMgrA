@@ -163,6 +163,11 @@ export type NetworkLocationInput = {
 };
 
 export type ViewMode = "list" | "grid";
+export interface ClipboardFiles {
+  paths: string[];
+  cut: boolean;
+}
+
 export type ThemeId = "system" | "light" | "dark" | "midnight" | "forest" | "nord" | "sepia";
 
 export type ColumnKey = "name" | "size" | "modified" | "type";

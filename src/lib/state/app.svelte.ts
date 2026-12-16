@@ -830,13 +830,28 @@ class AppState {
     if (paths.length === 0) return;
     this.clipboard = { mode, paths: [...paths] };
     this.toast("info", t(mode === "copy" ? "toast.copied" : "toast.cut", { count: paths.length }));
+    // 同步寫入系統剪貼簿（檔案 URL／CF_HDROP），讓 Finder、檔案總管等也能貼上
+    void api.writeFileClipboard(paths, mode === "cut").catch(() => {});
   }
 
   async paste(paneId: string) {
-    const clip = this.clipboard;
-    if (!clip || clip.paths.length === 0) return;
     const tab = this.getActiveTab(paneId);
     if (!tab) return;
+
+    // 優先讀取系統剪貼簿，支援從 Finder／檔案總管複製的檔案
+    let clip: ClipboardState | null = null;
+    try {
+      const osClip = await api.readFileClipboard();
+      if (osClip && osClip.paths.length > 0) {
+        clip = { mode: osClip.cut ? "cut" : "copy", paths: osClip.paths };
+        this.clipboard = clip;
+      }
+    } catch {
+      // 系統剪貼簿讀取失敗時退回 App 內部狀態
+    }
+    if (!clip) clip = this.clipboard;
+    if (!clip || clip.paths.length === 0) return;
+
     const result = await this.performTransfer(
       clip.mode === "copy" ? "copy" : "move",
       clip.paths,
@@ -844,6 +859,7 @@ class AppState {
     );
     if (result && clip.mode === "cut" && result.succeeded.length > 0) {
       this.clipboard = null;
+      void api.clearFileClipboard().catch(() => {});
     }
   }
 
@@ -1784,7 +1800,6 @@ class AppState {
         label: t("context.paste"),
         icon: "clipboard",
         shortcut: `${mod}V`,
-        disabled: !this.clipboard || this.clipboard.paths.length === 0,
         action: () => void this.paste(paneId),
       },
       { type: "separator" },
