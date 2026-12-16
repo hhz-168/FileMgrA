@@ -2,18 +2,10 @@ use crate::config::read_json;
 use crate::config::write_json;
 use crate::error::{AppError, AppResult};
 use crate::models::{NetworkLocation, NetworkLocationInput};
-use std::time::{SystemTime, UNIX_EPOCH};
+use crate::util::unique_id;
 use tauri::AppHandle;
 
 const NETWORK_FILE: &str = "network.json";
-
-fn now_id() -> String {
-    let ms = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis())
-        .unwrap_or(0);
-    format!("net-{ms}")
-}
 
 #[tauri::command]
 pub fn list_network_locations(app: AppHandle) -> Vec<NetworkLocation> {
@@ -35,11 +27,7 @@ pub fn save_network_location(
     }
     let name = {
         let n = input.name.trim().to_string();
-        if n.is_empty() {
-            address.clone()
-        } else {
-            n
-        }
+        if n.is_empty() { address.clone() } else { n }
     };
     let username = input
         .username
@@ -70,7 +58,7 @@ pub fn save_network_location(
             loc
         }
     } else {
-        let mut id = now_id();
+        let mut id = unique_id("net");
         while list.iter().any(|item| item.id == id) {
             id.push('x');
         }
@@ -122,17 +110,15 @@ fn smb_parts(address: &str) -> (String, Vec<String>) {
     (host, shares)
 }
 
+#[cfg_attr(windows, allow(dead_code))]
 fn smb_share_name(address: &str) -> String {
     smb_parts(address).1.last().cloned().unwrap_or_default()
 }
 
+#[cfg_attr(windows, allow(dead_code))]
 fn smb_uri(location: &NetworkLocation) -> String {
     let (host, shares) = smb_parts(&location.address);
-    let user = location
-        .username
-        .as_deref()
-        .map(|u| u.trim())
-        .unwrap_or("");
+    let user = location.username.as_deref().map(|u| u.trim()).unwrap_or("");
     let host_part = if user.is_empty() {
         host
     } else {
@@ -148,6 +134,7 @@ fn smb_uri(location: &NetworkLocation) -> String {
 
 struct WebDavParts {
     scheme: String,
+    #[cfg_attr(windows, allow(dead_code))]
     authority: String,
     #[allow(dead_code)]
     host: String,
@@ -191,13 +178,10 @@ fn webdav_parts(address: &str) -> AppResult<WebDavParts> {
     })
 }
 
+#[cfg_attr(windows, allow(dead_code))]
 fn webdav_uri(location: &NetworkLocation) -> AppResult<String> {
     let parts = webdav_parts(&location.address)?;
-    let user = location
-        .username
-        .as_deref()
-        .map(|u| u.trim())
-        .unwrap_or("");
+    let user = location.username.as_deref().map(|u| u.trim()).unwrap_or("");
     let authority = if !user.is_empty() && !parts.authority.contains('@') {
         format!("{user}@{}", parts.authority)
     } else {
@@ -264,14 +248,14 @@ fn mount_macos_volume(uri: &str, expected_name: &str) -> AppResult<String> {
             return Ok(candidate.to_string_lossy().into_owned());
         }
     }
-    if !expected_name.is_empty() {
-        if let Ok(entries) = std::fs::read_dir("/Volumes") {
-            for entry in entries.flatten() {
-                let path = entry.path();
-                let name = entry.file_name().to_string_lossy().to_string();
-                if path.is_dir() && name.eq_ignore_ascii_case(expected_name) {
-                    return Ok(path.to_string_lossy().into_owned());
-                }
+    if !expected_name.is_empty()
+        && let Ok(entries) = std::fs::read_dir("/Volumes")
+    {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let name = entry.file_name().to_string_lossy().to_string();
+            if path.is_dir() && name.eq_ignore_ascii_case(expected_name) {
+                return Ok(path.to_string_lossy().into_owned());
             }
         }
     }
@@ -295,7 +279,9 @@ fn mount_impl(app: &AppHandle, location: &NetworkLocation) -> AppResult<String> 
             let uri = webdav_uri(location)?;
             let tool = std::path::Path::new("/sbin/mount_webdav");
             if tool.exists() {
-                let mount_dir = crate::config::config_dir(app)?.join("mounts").join(&location.id);
+                let mount_dir = crate::config::config_dir(app)?
+                    .join("mounts")
+                    .join(&location.id);
                 std::fs::create_dir_all(&mount_dir)
                     .map_err(|err| AppError::from_io(&err, Some(&mount_dir)))?;
                 let output = std::process::Command::new(tool)
@@ -462,10 +448,10 @@ pub async fn unmount_network_location(
             let diskutil = std::process::Command::new("diskutil")
                 .args(["unmount", &mount_path])
                 .output();
-            if let Ok(out) = diskutil {
-                if out.status.success() {
-                    return Ok(());
-                }
+            if let Ok(out) = diskutil
+                && out.status.success()
+            {
+                return Ok(());
             }
             let out = std::process::Command::new("umount")
                 .arg(&mount_path)
@@ -474,10 +460,10 @@ pub async fn unmount_network_location(
             if out.status.success() {
                 return Ok(());
             }
-            return Err(AppError::new(
+            Err(AppError::new(
                 "UNMOUNT_FAILED",
                 String::from_utf8_lossy(&out.stderr).trim().to_string(),
-            ));
+            ))
         }
         #[cfg(all(unix, not(target_os = "macos")))]
         {

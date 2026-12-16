@@ -10,10 +10,53 @@ const IMAGE_EXTS: &[&str] = &[
     "png", "jpg", "jpeg", "gif", "webp", "bmp", "heic", "heif", "tiff", "tif", "avif",
 ];
 const TEXT_EXTS: &[&str] = &[
-    "txt", "md", "markdown", "json", "toml", "yaml", "yml", "js", "mjs", "cjs", "ts", "tsx",
-    "jsx", "svelte", "rs", "py", "html", "htm", "css", "scss", "less", "xml", "csv", "tsv",
-    "sh", "zsh", "bash", "log", "ini", "conf", "cfg", "env", "c", "h", "cpp", "hpp", "cc",
-    "java", "go", "rb", "php", "sql", "svg", "lock", "gitignore", "dockerfile", "vue",
+    "txt",
+    "md",
+    "markdown",
+    "json",
+    "toml",
+    "yaml",
+    "yml",
+    "js",
+    "mjs",
+    "cjs",
+    "ts",
+    "tsx",
+    "jsx",
+    "svelte",
+    "rs",
+    "py",
+    "html",
+    "htm",
+    "css",
+    "scss",
+    "less",
+    "xml",
+    "csv",
+    "tsv",
+    "sh",
+    "zsh",
+    "bash",
+    "log",
+    "ini",
+    "conf",
+    "cfg",
+    "env",
+    "c",
+    "h",
+    "cpp",
+    "hpp",
+    "cc",
+    "java",
+    "go",
+    "rb",
+    "php",
+    "sql",
+    "svg",
+    "lock",
+    "gitignore",
+    "dockerfile",
+    "vue",
 ];
 const MAX_TEXT: u64 = 300 * 1024;
 
@@ -214,9 +257,7 @@ mod macos_native {
             if options.0.is_null() {
                 return None;
             }
-            let image = CfGuard(CGImageSourceCreateThumbnailAtIndex(
-                source.0, 0, options.0,
-            ));
+            let image = CfGuard(CGImageSourceCreateThumbnailAtIndex(source.0, 0, options.0));
             if image.0.is_null() {
                 return None;
             }
@@ -300,17 +341,17 @@ mod windows_native {
     use std::mem::size_of;
     use std::os::windows::ffi::OsStrExt;
     use std::path::Path;
-    use windows::core::PCWSTR;
     use windows::Win32::Foundation::SIZE;
     use windows::Win32::Graphics::Gdi::{
-        BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, DIB_RGB_COLORS,
-        DeleteDC, DeleteObject, GetDIBits, GetObjectW, HGDIOBJ, SelectObject,
+        BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC,
+        DeleteObject, GetDIBits, GetObjectW, HGDIOBJ, SelectObject,
     };
     use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
     use windows::Win32::UI::Shell::{
         IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF, SIIGBF_BIGGERSIZEOK,
         SIIGBF_THUMBNAILONLY,
     };
+    use windows::core::PCWSTR;
 
     pub fn shell_thumbnail(path: &Path, max_side: u32) -> Option<Vec<u8>> {
         let wide: Vec<u16> = path
@@ -406,21 +447,9 @@ mod windows_native {
 #[cfg(target_os = "linux")]
 mod linux_native {
     use super::encode_rgb_jpeg;
+    use crate::util::percent_encode_path;
     use std::path::Path;
     use std::process::Command;
-
-    fn percent_encode_path(path: &str) -> String {
-        let mut out = String::new();
-        for &b in path.as_bytes() {
-            let ch = b as char;
-            if b.is_ascii_alphanumeric() || matches!(ch, '/' | '-' | '_' | '.' | '~') {
-                out.push(ch);
-            } else {
-                out.push_str(&format!("%{b:02X}"));
-            }
-        }
-        out
-    }
 
     fn freedesktop_thumbnail(path: &Path, max_side: u32) -> Option<Vec<u8>> {
         use md5::{Digest, Md5};
@@ -526,15 +555,55 @@ fn cache_path(app: &tauri::AppHandle, path: &Path, max_side: u32) -> Option<Path
     };
     feed(path.to_string_lossy().as_bytes());
     feed(&meta.len().to_le_bytes());
-    if let Ok(mtime) = meta.modified() {
-        if let Ok(d) = mtime.duration_since(std::time::UNIX_EPOCH) {
-            feed(&d.as_nanos().to_le_bytes());
-        }
+    if let Ok(mtime) = meta.modified()
+        && let Ok(d) = mtime.duration_since(std::time::UNIX_EPOCH)
+    {
+        feed(&d.as_nanos().to_le_bytes());
     }
     feed(&max_side.to_le_bytes());
     let dir = app.path().app_cache_dir().ok()?.join("thumbnails");
     let _ = fs::create_dir_all(&dir);
     Some(dir.join(format!("{hash:016x}.jpg")))
+}
+
+const THUMB_CACHE_MAX_FILES: usize = 1500;
+static THUMB_WRITE_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// 每累積一定寫入次數才掃描一次快取目錄，超過上限時刪除最舊的檔案
+fn maybe_prune_thumb_cache(cache_file: &Path) {
+    use std::sync::atomic::Ordering;
+    let count = THUMB_WRITE_COUNTER.fetch_add(1, Ordering::Relaxed) + 1;
+    if !count.is_multiple_of(100) {
+        return;
+    }
+    let Some(dir) = cache_file.parent() else {
+        return;
+    };
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut files: Vec<(std::time::SystemTime, PathBuf)> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let path = entry.path();
+            if !path.extension().is_some_and(|ext| ext == "jpg") {
+                return None;
+            }
+            let modified = entry
+                .metadata()
+                .and_then(|meta| meta.modified())
+                .unwrap_or(std::time::UNIX_EPOCH);
+            Some((modified, path))
+        })
+        .collect();
+    if files.len() <= THUMB_CACHE_MAX_FILES {
+        return;
+    }
+    files.sort_by_key(|(modified, _)| *modified);
+    let remove_count = files.len() - THUMB_CACHE_MAX_FILES;
+    for (_, path) in files.into_iter().take(remove_count) {
+        let _ = fs::remove_file(path);
+    }
 }
 
 #[tauri::command]
@@ -573,8 +642,18 @@ pub async fn read_preview(path: String, max_side: Option<u32>) -> AppResult<Prev
                 .read_to_end(&mut buf)
                 .map_err(|err| AppError::from_io(&err, Some(&p)))?;
             if !buf.contains(&0) {
-                if let Ok(text) = String::from_utf8(buf) {
-                    let truncated = meta.len() > MAX_TEXT;
+                let truncated = meta.len() > MAX_TEXT;
+                let text = match String::from_utf8(buf) {
+                    Ok(text) => Some(text),
+                    // 截斷點落在多位元組字元中間時，丟掉結尾不完整的那個字元
+                    Err(err) if truncated && err.utf8_error().error_len().is_none() => {
+                        let valid = err.utf8_error().valid_up_to();
+                        let bytes = err.into_bytes();
+                        String::from_utf8(bytes[..valid].to_vec()).ok()
+                    }
+                    Err(_) => None,
+                };
+                if let Some(text) = text {
                     return Ok(PreviewData {
                         kind: "text".into(),
                         content: Some(text),
@@ -608,18 +687,26 @@ pub async fn get_thumbnail(
         let p = PathBuf::from(&path);
         let side = size.unwrap_or(96).clamp(32, 512);
         let cache = cache_path(&app, &p, side);
-        if let Some(cache_file) = &cache {
-            if let Ok(bytes) = fs::read(cache_file) {
-                if !bytes.is_empty() {
-                    return Ok(Some(jpeg_data_url(&bytes)));
-                }
-            }
+        if let Some(cache_file) = &cache
+            && let Ok(bytes) = fs::read(cache_file)
+            && !bytes.is_empty()
+        {
+            return Ok(Some(jpeg_data_url(&bytes)));
         }
         let Some(bytes) = produce_thumbnail(&p, side) else {
             return Ok(None);
         };
         if let Some(cache_file) = &cache {
-            let _ = fs::write(cache_file, &bytes);
+            // 原子寫入：先寫暫存檔再 rename，避免同時讀到寫一半的檔案
+            let tmp = cache_file.with_extension(format!("jpg.tmp-{}", std::process::id()));
+            if fs::write(&tmp, &bytes).is_ok() {
+                if fs::rename(&tmp, cache_file).is_err() {
+                    let _ = fs::remove_file(&tmp);
+                }
+            } else {
+                let _ = fs::remove_file(&tmp);
+            }
+            maybe_prune_thumb_cache(cache_file);
         }
         Ok(Some(jpeg_data_url(&bytes)))
     })

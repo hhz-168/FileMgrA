@@ -14,6 +14,7 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_clipboard_manager::init())
+        .plugin(tauri_plugin_drag::init())
         .manage(OpState::default())
         .manage(SearchState::default())
         .manage(WatchState::default())
@@ -26,7 +27,7 @@ pub fn run() {
             commands::system::dir_stats,
             commands::clipboard::write_file_clipboard,
             commands::clipboard::read_file_clipboard,
-            commands::clipboard::clear_file_clipboard,
+            commands::shell_menu::show_windows_shell_menu,
             commands::compare::compare_files,
             commands::fs::list_dir,
             commands::fs::mkdir,

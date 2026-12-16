@@ -1,5 +1,7 @@
 use crate::error::{AppError, AppResult};
-use crate::models::{ConflictInfo, DirEntryInfo, DirListing, Failure, ListFields, OpProgress, OpResult};
+use crate::models::{
+    ConflictInfo, DirEntryInfo, DirListing, Failure, ListFields, OpProgress, OpResult,
+};
 use crate::util::{EntryFields, make_entry_with, validate_name};
 use std::collections::HashMap;
 use std::ffi::OsStr;
@@ -79,7 +81,7 @@ pub async fn rename(path: String, new_name: String) -> AppResult<String> {
     tauri::async_runtime::spawn_blocking(move || {
         validate_name(&new_name)?;
         let src = PathBuf::from(&path);
-        let meta = fs::symlink_metadata(&src).map_err(|err| AppError::from_io(&err, Some(&src)))?;
+        fs::symlink_metadata(&src).map_err(|err| AppError::from_io(&err, Some(&src)))?;
         let parent = src
             .parent()
             .ok_or_else(|| AppError::new("INVALID_PATH", "cannot rename root"))?;
@@ -95,7 +97,6 @@ pub async fn rename(path: String, new_name: String) -> AppResult<String> {
                     .with_params(serde_json::json!({ "name": new_name })));
             }
         }
-        let _ = meta;
         fs::rename(&src, &dest).map_err(|err| AppError::from_io(&err, Some(&src)))?;
         Ok(dest.to_string_lossy().into_owned())
     })
@@ -162,7 +163,9 @@ pub fn check_conflicts(sources: Vec<String>, dest_dir: String) -> AppResult<Vec<
     let mut conflicts = Vec::new();
     for source in sources {
         let src = PathBuf::from(&source);
-        let Some(name) = src.file_name() else { continue };
+        let Some(name) = src.file_name() else {
+            continue;
+        };
         let dest = dest_dir.join(name);
         if fs::symlink_metadata(&dest).is_ok() {
             let is_dir = fs::symlink_metadata(&dest)
@@ -293,24 +296,82 @@ fn unique_path(dest_dir: &Path, name: &OsStr, is_dir: bool) -> PathBuf {
     }
 }
 
+struct DestTarget {
+    final_path: PathBuf,
+    /// 目標已存在且策略為覆蓋：先寫到暫存路徑，成功後再替換，避免失敗時兩邊都沒了
+    replace: bool,
+}
+
 fn resolve_dest(
     src_name: &OsStr,
     dest_dir: &Path,
     policy: &str,
     is_dir: bool,
-) -> AppResult<Option<PathBuf>> {
+) -> AppResult<Option<DestTarget>> {
     let dest = dest_dir.join(src_name);
     if fs::symlink_metadata(&dest).is_err() {
-        return Ok(Some(dest));
+        return Ok(Some(DestTarget {
+            final_path: dest,
+            replace: false,
+        }));
     }
     match policy {
         "skip" => Ok(None),
-        "overwrite" => {
-            remove_any(&dest)?;
-            Ok(Some(dest))
-        }
-        _ => Ok(Some(unique_path(dest_dir, src_name, is_dir))),
+        "overwrite" => Ok(Some(DestTarget {
+            final_path: dest,
+            replace: true,
+        })),
+        _ => Ok(Some(DestTarget {
+            final_path: unique_path(dest_dir, src_name, is_dir),
+            replace: false,
+        })),
     }
+}
+
+fn unique_temp_path(dest_dir: &Path, src_name: &OsStr) -> PathBuf {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let raw = src_name.to_string_lossy();
+    let short: String = raw.chars().take(48).collect();
+    let nonce = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    dest_dir.join(format!(
+        ".filemgra-tmp-{}-{nanos}-{nonce}-{short}",
+        std::process::id()
+    ))
+}
+
+/// 清掉操作中途產生的殘缺目的檔／資料夾（不存在時忽略）
+fn cleanup_partial(path: &Path) {
+    if fs::symlink_metadata(path).is_ok() {
+        let _ = remove_any(path);
+    }
+}
+
+fn is_cross_device(err: &std::io::Error) -> bool {
+    #[cfg(unix)]
+    {
+        // EXDEV
+        err.raw_os_error() == Some(18)
+    }
+    #[cfg(windows)]
+    {
+        // ERROR_NOT_SAME_DEVICE
+        err.raw_os_error() == Some(17)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = err;
+        false
+    }
+}
+
+/// 判斷覆蓋 `dest` 是否會波及來源本身（來源位於目標內部時，刪除目標會連來源一起刪掉）
+fn overwrite_hits_source(src_canon: &Path, dest_canon: &Path) -> bool {
+    src_canon != dest_canon && src_canon.starts_with(dest_canon)
 }
 
 fn copy_file_stream(ctx: &mut OpCtx, src: &Path, dst: &Path) -> AppResult<()> {
@@ -332,7 +393,9 @@ fn copy_file_stream(ctx: &mut OpCtx, src: &Path, dst: &Path) -> AppResult<()> {
         ctx.bytes_done += n as u64;
         ctx.emit(&display, false);
     }
-    writer.flush().map_err(|err| AppError::from_io(&err, Some(dst)))?;
+    writer
+        .flush()
+        .map_err(|err| AppError::from_io(&err, Some(dst)))?;
     if let Ok(meta) = fs::metadata(src) {
         let _ = fs::set_permissions(dst, meta.permissions());
     }
@@ -384,11 +447,17 @@ fn move_entry(ctx: &mut OpCtx, src: &Path, dst: &Path) -> AppResult<()> {
     ctx.check_cancel()?;
     match fs::rename(src, dst) {
         Ok(()) => Ok(()),
-        Err(_) => {
-            // 跨磁碟或無法 rename：改為複製後刪除
+        // 只有跨磁碟（EXDEV／ERROR_NOT_SAME_DEVICE）才退回「複製後刪除」，
+        // 其他原因（如權限不足）直接回報錯誤，避免留下半套檔案
+        Err(err) if is_cross_device(&err) => {
             copy_entry(ctx, src, dst)?;
-            remove_any(src)
+            if let Err(remove_err) = remove_any(src) {
+                cleanup_partial(dst);
+                return Err(remove_err);
+            }
+            Ok(())
         }
+        Err(err) => Err(AppError::from_io(&err, Some(src))),
     }
 }
 
@@ -402,7 +471,10 @@ fn run_operation_blocking(
     policy: String,
 ) -> AppResult<OpResult> {
     let cancel = Arc::new(AtomicBool::new(false));
-    cancels.lock().unwrap().insert(op_id.clone(), cancel.clone());
+    cancels
+        .lock()
+        .unwrap()
+        .insert(op_id.clone(), cancel.clone());
 
     let dest_dir_path = PathBuf::from(&dest_dir);
     if !dest_dir_path.is_dir() {
@@ -471,8 +543,8 @@ fn run_operation_blocking(
             ctx.current += 1;
             continue;
         }
+        let src_canon = fs::canonicalize(&src).unwrap_or_else(|_| src.clone());
         if is_dir {
-            let src_canon = fs::canonicalize(&src).unwrap_or_else(|_| src.clone());
             let dest_canon =
                 fs::canonicalize(&dest_dir_path).unwrap_or_else(|_| dest_dir_path.clone());
             if dest_canon.starts_with(&src_canon) {
@@ -503,27 +575,82 @@ fn run_operation_blocking(
                 continue;
             }
         };
-        let Some(dst) = resolved else {
+        let Some(target) = resolved else {
             result.skipped.push(source.clone());
             ctx.current += 1;
             continue;
         };
 
-        let op_result = if kind == "copy" {
-            copy_entry(&mut ctx, &src, &dst)
+        // 覆蓋時若目標資料夾包含來源本身，刪除目標會連來源一起刪掉，直接拒絕
+        if target.replace {
+            let dest_canon =
+                fs::canonicalize(&target.final_path).unwrap_or_else(|_| target.final_path.clone());
+            if overwrite_hits_source(&src_canon, &dest_canon) {
+                result.failed.push(Failure {
+                    path: source.clone(),
+                    code: "INVALID_INPUT".into(),
+                    message: "cannot overwrite a folder that contains the source".into(),
+                });
+                ctx.current += 1;
+                continue;
+            }
+        }
+
+        // 覆蓋情境先寫到同目錄的暫存路徑，完整成功後才替換目標
+        let work_path = if target.replace {
+            unique_temp_path(&dest_dir_path, name)
         } else {
-            move_entry(&mut ctx, &src, &dst)
+            target.final_path.clone()
+        };
+        let op_result = if kind == "copy" {
+            copy_entry(&mut ctx, &src, &work_path)
+        } else {
+            move_entry(&mut ctx, &src, &work_path)
         };
         match op_result {
             Ok(()) => {
-                result.succeeded.push(source.clone());
-                result.destinations.push(dst.to_string_lossy().into_owned());
+                let mut keep_work = false;
+                let finalize = if target.replace {
+                    match remove_any(&target.final_path) {
+                        Ok(()) => match fs::rename(&work_path, &target.final_path) {
+                            Ok(()) => Ok(()),
+                            Err(err) => {
+                                // 保留暫存檔中的完整內容，避免資料遺失
+                                keep_work = true;
+                                Err(AppError::from_io(&err, Some(&target.final_path)))
+                            }
+                        },
+                        Err(err) => Err(err),
+                    }
+                } else {
+                    Ok(())
+                };
+                match finalize {
+                    Ok(()) => {
+                        result.succeeded.push(source.clone());
+                        result
+                            .destinations
+                            .push(target.final_path.to_string_lossy().into_owned());
+                    }
+                    Err(err) => {
+                        if !keep_work {
+                            cleanup_partial(&work_path);
+                        }
+                        result.failed.push(Failure {
+                            path: source.clone(),
+                            code: err.code,
+                            message: err.message,
+                        });
+                    }
+                }
             }
             Err(err) if err.code == "CANCELLED" => {
+                cleanup_partial(&work_path);
                 result.cancelled = true;
                 break;
             }
             Err(err) => {
+                cleanup_partial(&work_path);
                 result.failed.push(Failure {
                     path: source.clone(),
                     code: err.code,
@@ -586,5 +713,81 @@ pub async fn move_files(
 pub fn cancel_operation(state: State<'_, OpState>, op_id: String) {
     if let Some(flag) = state.cancels.lock().unwrap().get(&op_id) {
         flag.store(true, Ordering::Relaxed);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tmp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("filemgra-fs-{}-{name}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn unique_path_appends_counter_for_files_and_dirs() {
+        let dir = tmp_dir("unique");
+        fs::write(dir.join("a.txt"), b"x").unwrap();
+        let next = unique_path(&dir, OsStr::new("a.txt"), false);
+        assert_eq!(next.file_name().unwrap(), OsStr::new("a (1).txt"));
+        fs::create_dir(dir.join("folder")).unwrap();
+        let next_dir = unique_path(&dir, OsStr::new("folder"), true);
+        assert_eq!(next_dir.file_name().unwrap(), OsStr::new("folder (1)"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn overwrite_hits_source_when_source_is_inside_destination() {
+        let root = tmp_dir("overlap");
+        let dest = root.join("foo");
+        let src = dest.join("foo");
+        fs::create_dir_all(&src).unwrap();
+        let dest_canon = fs::canonicalize(&dest).unwrap();
+        let src_canon = fs::canonicalize(&src).unwrap();
+        assert!(overwrite_hits_source(&src_canon, &dest_canon));
+        let other = root.join("other");
+        fs::create_dir_all(&other).unwrap();
+        let other_canon = fs::canonicalize(&other).unwrap();
+        assert!(!overwrite_hits_source(&other_canon, &dest_canon));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn unique_temp_path_stays_in_destination_dir() {
+        let dir = tmp_dir("temp");
+        let temp = unique_temp_path(&dir, OsStr::new("report.pdf"));
+        assert_eq!(temp.parent().unwrap(), dir.as_path());
+        let name = temp.file_name().unwrap().to_string_lossy().to_string();
+        assert!(name.starts_with(".filemgra-tmp-"));
+        assert!(fs::symlink_metadata(&temp).is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cleanup_partial_removes_created_files_and_dirs() {
+        let dir = tmp_dir("cleanup");
+        let file = dir.join("partial.bin");
+        fs::write(&file, b"data").unwrap();
+        cleanup_partial(&file);
+        assert!(fs::symlink_metadata(&file).is_err());
+        let folder = dir.join("partial-dir");
+        fs::create_dir_all(folder.join("nested")).unwrap();
+        fs::write(folder.join("nested").join("x"), b"x").unwrap();
+        cleanup_partial(&folder);
+        assert!(fs::symlink_metadata(&folder).is_err());
+        // 不存在的路徑不應出錯
+        cleanup_partial(&dir.join("missing"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cross_device_detects_exdev_only() {
+        use std::io::Error;
+        assert!(is_cross_device(&Error::from_raw_os_error(18)));
+        assert!(!is_cross_device(&Error::from_raw_os_error(13)));
     }
 }

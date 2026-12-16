@@ -130,7 +130,9 @@
     "openInPane": "在目前窗格開啟",
     "compareFiles": "比較檔案",
     "defaultSuffix": "（預設）",
-    "clearDefaultOpenWith": "清除預設開啟程式（{name}）"
+    "clearDefaultOpenWith": "清除預設開啟程式（{name}）",
+    "windowsShellMenu": "Windows 選項",
+    "setDefaultOpenWith": "設為預設開啟方式"
   },
   "dialog": {
     "newFolderTitle": "新增資料夾",

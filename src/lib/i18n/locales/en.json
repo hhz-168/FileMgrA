@@ -130,7 +130,9 @@
     "openInPane": "Open in current pane",
     "compareFiles": "Compare files",
     "defaultSuffix": " (default)",
-    "clearDefaultOpenWith": "Clear default app ({name})"
+    "clearDefaultOpenWith": "Clear default app ({name})",
+    "windowsShellMenu": "Windows options",
+    "setDefaultOpenWith": "Set as default app"
   },
   "dialog": {
     "newFolderTitle": "New Folder",

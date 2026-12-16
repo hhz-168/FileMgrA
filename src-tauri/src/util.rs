@@ -10,22 +10,31 @@ pub fn to_ms(time: std::io::Result<SystemTime>) -> Option<u64> {
 }
 
 pub fn is_hidden(name: &str, meta: &std::fs::Metadata) -> bool {
-    if name.starts_with('.') {
-        return true;
-    }
+    name.starts_with('.') || has_hidden_attr(meta)
+}
 
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        // FILE_ATTRIBUTE_HIDDEN = 0x2
-        meta.file_attributes() & 0x2 != 0
-    }
+/// 產生以時間戳為基礎的唯一 ID（prefix-<毫秒>）
+pub fn unique_id(prefix: &str) -> String {
+    let ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    format!("{prefix}-{ms}")
+}
 
-    #[cfg(not(windows))]
-    {
-        let _ = meta;
-        false
+/// 依 RFC 3986 對檔案路徑做 percent-encoding（保留 `/`）
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub fn percent_encode_path(path: &str) -> String {
+    let mut out = String::with_capacity(path.len());
+    for &b in path.as_bytes() {
+        let ch = b as char;
+        if b.is_ascii_alphanumeric() || matches!(ch, '/' | '-' | '_' | '.' | '~') {
+            out.push(ch);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
     }
+    out
 }
 
 /// 列表需要向後端抓取哪些欄位（其餘欄位可省去 stat 系統呼叫）
@@ -101,12 +110,12 @@ pub fn make_entry_with(
                     return None;
                 }
                 // 失效的符號連結：仍列出來
-                if fields.modified {
-                    if let Ok(link_meta) = std::fs::symlink_metadata(path) {
-                        modified = to_ms(link_meta.modified());
-                        if !is_hidden && has_hidden_attr(&link_meta) {
-                            is_hidden = true;
-                        }
+                if fields.modified
+                    && let Ok(link_meta) = std::fs::symlink_metadata(path)
+                {
+                    modified = to_ms(link_meta.modified());
+                    if !is_hidden && has_hidden_attr(&link_meta) {
+                        is_hidden = true;
                     }
                 }
             }
@@ -145,7 +154,10 @@ pub fn validate_name(name: &str) -> AppResult<()> {
         return Err(AppError::new("INVALID_NAME", "invalid name"));
     }
     if name.contains('/') || name.contains('\\') || name.contains('\0') {
-        return Err(AppError::new("INVALID_NAME", "name contains invalid characters"));
+        return Err(AppError::new(
+            "INVALID_NAME",
+            "name contains invalid characters",
+        ));
     }
     #[cfg(windows)]
     {
@@ -155,7 +167,10 @@ pub fn validate_name(name: &str) -> AppResult<()> {
             || name.ends_with('.')
             || name.ends_with(' ')
         {
-            return Err(AppError::new("INVALID_NAME", "name contains invalid characters"));
+            return Err(AppError::new(
+                "INVALID_NAME",
+                "name contains invalid characters",
+            ));
         }
         let base = name.split('.').next().unwrap_or(name).to_uppercase();
         let reserved = [

@@ -31,7 +31,8 @@ jobs:
       - name: Setup pnpm
         uses: pnpm/action-setup@v4
         with:
-          version: 10
+          # 與本機開發使用的 pnpm 版本一致（package.json 未使用 packageManager 欄位，避免 pnpm 12 改寫鎖檔）
+          version: 12.25.1
 
       - name: Setup Node.js
         uses: actions/setup-node@v4

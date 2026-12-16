@@ -1,11 +1,11 @@
 use crate::config::{read_json, write_json};
 use crate::error::{AppError, AppResult};
 use crate::models::{Launcher, LauncherInput};
+use crate::util::unique_id;
 use serde::{Deserialize, Serialize};
 use std::env;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::AppHandle;
 use tauri_plugin_opener::OpenerExt;
 
@@ -316,14 +316,6 @@ fn load_custom(app: &AppHandle) -> Vec<StoredLauncher> {
     read_json::<Vec<StoredLauncher>>(app, LAUNCHERS_FILE)
 }
 
-fn now_id() -> String {
-    let ms = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis())
-        .unwrap_or(0);
-    format!("custom-{ms}")
-}
-
 #[tauri::command]
 pub fn list_launchers(app: AppHandle) -> Vec<Launcher> {
     let mut list: Vec<Launcher> = BUILTINS.iter().map(builtin_to_launcher).collect();
@@ -360,7 +352,7 @@ pub fn save_launcher(app: AppHandle, launcher: LauncherInput) -> AppResult<Launc
         } else {
             let mut id = id;
             if list.iter().any(|item| item.id == id) {
-                id = now_id();
+                id = unique_id("custom");
             }
             let stored = StoredLauncher {
                 id,
@@ -373,7 +365,7 @@ pub fn save_launcher(app: AppHandle, launcher: LauncherInput) -> AppResult<Launc
             stored
         }
     } else {
-        let mut id = now_id();
+        let mut id = unique_id("custom");
         while list.iter().any(|item| item.id == id) {
             id.push('x');
         }
@@ -451,34 +443,32 @@ fn expand_args(template: &[String], paths: &[String]) -> Vec<String> {
 
 fn spawn_program(program: &str, args: &[String], cwd: Option<&Path>) -> AppResult<()> {
     let lower = program.to_lowercase();
-    let mut cmd;
     #[cfg(target_os = "macos")]
     if lower.ends_with(".app") {
-        cmd = Command::new("open");
+        let mut cmd = Command::new("open");
         cmd.arg("-a").arg(program);
         cmd.args(args);
-        let _ = cwd;
         cmd.spawn()
             .map_err(|err| AppError::new("LAUNCH_FAILED", format!("{program}: {err}")))?;
         return Ok(());
     }
-    #[cfg(windows)]
-    if lower.ends_with(".cmd") || lower.ends_with(".bat") {
-        cmd = Command::new("cmd");
-        cmd.arg("/C").arg(program);
-        cmd.args(args);
-        if let Some(cwd) = cwd {
-            cmd.current_dir(cwd);
-        }
-        cmd.spawn()
-            .map_err(|err| AppError::new("LAUNCH_FAILED", format!("{program}: {err}")))?;
-        return Ok(());
-    }
-    cmd = Command::new(program);
+    let mut cmd = Command::new(program);
     cmd.args(args);
     if let Some(cwd) = cwd {
         cmd.current_dir(cwd);
     }
+    #[cfg(windows)]
+    {
+        // .cmd／.bat 由 Command 直接透過 cmd.exe 安全處理引數；
+        // 加上 CREATE_NO_WINDOW 避免閃出主控台視窗。
+        if lower.ends_with(".cmd") || lower.ends_with(".bat") {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = lower;
     cmd.spawn()
         .map_err(|err| AppError::new("LAUNCH_FAILED", format!("{program}: {err}")))?;
     Ok(())
@@ -507,19 +497,24 @@ pub fn open_in_terminal(dir: String) -> AppResult<()> {
             .arg(&target_str)
             .spawn()
             .map_err(|err| AppError::new("LAUNCH_FAILED", err.to_string()))?;
-        return Ok(());
+        Ok(())
     }
 
     #[cfg(windows)]
     {
-        if Command::new("wt").arg("-d").arg(&target_str).spawn().is_ok() {
+        if Command::new("wt")
+            .arg("-d")
+            .arg(&target_str)
+            .spawn()
+            .is_ok()
+        {
             return Ok(());
         }
         Command::new("cmd")
             .args(["/C", "start", "", "cmd", "/K", "cd", "/d", &target_str])
             .spawn()
             .map_err(|err| AppError::new("LAUNCH_FAILED", err.to_string()))?;
-        return Ok(());
+        Ok(())
     }
 
     #[cfg(all(unix, not(target_os = "macos")))]
@@ -561,7 +556,11 @@ pub fn open_in_terminal(dir: String) -> AppResult<()> {
 }
 
 #[tauri::command]
-pub fn open_with_launcher(app: AppHandle, launcher_id: String, paths: Vec<String>) -> AppResult<()> {
+pub fn open_with_launcher(
+    app: AppHandle,
+    launcher_id: String,
+    paths: Vec<String>,
+) -> AppResult<()> {
     if paths.is_empty() {
         return Err(AppError::new("INVALID_INPUT", "no paths"));
     }

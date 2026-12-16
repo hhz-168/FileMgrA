@@ -14,15 +14,21 @@ struct WatchHandle {
     stop: Arc<AtomicBool>,
 }
 
+struct WatchEntry {
+    handle: WatchHandle,
+    refs: usize,
+}
+
 #[derive(Default)]
 pub struct WatchState {
-    watchers: Mutex<HashMap<String, WatchHandle>>,
+    watchers: Mutex<HashMap<String, WatchEntry>>,
 }
 
 #[tauri::command]
 pub fn watch_dir(app: AppHandle, state: State<'_, WatchState>, path: String) -> AppResult<()> {
     let mut map = state.watchers.lock().unwrap();
-    if map.contains_key(&path) {
+    if let Some(entry) = map.get_mut(&path) {
+        entry.refs += 1;
         return Ok(());
     }
     let (tx, rx) = std::sync::mpsc::channel::<()>();
@@ -64,9 +70,12 @@ pub fn watch_dir(app: AppHandle, state: State<'_, WatchState>, path: String) -> 
 
     map.insert(
         path,
-        WatchHandle {
-            _watcher: watcher,
-            stop,
+        WatchEntry {
+            handle: WatchHandle {
+                _watcher: watcher,
+                stop,
+            },
+            refs: 1,
         },
     );
     Ok(())
@@ -74,7 +83,15 @@ pub fn watch_dir(app: AppHandle, state: State<'_, WatchState>, path: String) -> 
 
 #[tauri::command]
 pub fn unwatch_dir(state: State<'_, WatchState>, path: String) {
-    if let Some(handle) = state.watchers.lock().unwrap().remove(&path) {
-        handle.stop.store(true, Ordering::Relaxed);
+    let mut map = state.watchers.lock().unwrap();
+    let should_remove = match map.get_mut(&path) {
+        Some(entry) => {
+            entry.refs = entry.refs.saturating_sub(1);
+            entry.refs == 0
+        }
+        None => false,
+    };
+    if should_remove && let Some(entry) = map.remove(&path) {
+        entry.handle.stop.store(true, Ordering::Relaxed);
     }
 }

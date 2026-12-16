@@ -59,19 +59,7 @@ fn matches(query: &str, name: &str, case_sensitive: bool) -> bool {
 
 fn entry_is_hidden(entry: &walkdir::DirEntry) -> bool {
     let name = entry.file_name().to_string_lossy();
-    if name.starts_with('.') {
-        return true;
-    }
-    #[cfg(windows)]
-    {
-        use walkdir::os::windows::MetadataExt;
-        if let Ok(meta) = entry.metadata() {
-            if meta.file_attributes() & 0x2 != 0 {
-                return true;
-            }
-        }
-    }
-    false
+    name.starts_with('.')
 }
 
 #[tauri::command]
@@ -122,7 +110,10 @@ pub fn search_files(
         let walker = WalkDir::new(PathBuf::from(&root))
             .follow_links(false)
             .into_iter()
-            .filter_entry(move |entry| include_hidden || !entry_is_hidden(entry));
+            .filter_entry(move |entry| {
+                // 根目錄本身一律放行；否則在隱藏資料夾（如 ~/.config）內搜尋會得到 0 筆
+                entry.depth() == 0 || include_hidden || !entry_is_hidden(entry)
+            });
 
         for entry in walker {
             if is_cancelled(&cancel) {

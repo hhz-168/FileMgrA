@@ -1,5 +1,6 @@
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { locale, t as tStore } from "svelte-i18n";
 import { get } from "svelte/store";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
@@ -58,6 +59,11 @@ function newId(prefix: string): string {
 function isMac(): boolean {
   if (typeof navigator === "undefined") return false;
   return /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent);
+}
+
+function isWindows(): boolean {
+  if (typeof navigator === "undefined") return false;
+  return /Win/i.test(navigator.platform || "") || /Windows/i.test(navigator.userAgent || "");
 }
 
 export function modKeyLabel(): string {
@@ -321,6 +327,18 @@ class AppState {
   }
 
   private async listenEvents() {
+    // 關閉視窗前把防抖中尚未寫入的設定落地，避免遺失最近變更
+    const win = getCurrentWindow();
+    this.unlisteners.push(
+      await win.onCloseRequested(async (event) => {
+        if (!this.saveTimer) return;
+        event.preventDefault();
+        clearTimeout(this.saveTimer);
+        this.saveTimer = null;
+        await this.saveNow();
+        await win.destroy();
+      })
+    );
     this.unlisteners.push(
       await listen<OpProgress>("op-progress", (event) => {
         const progress = event.payload;
@@ -775,15 +793,6 @@ class AppState {
     this.toast("info", t("toast.defaultCleared"));
   }
 
-  async openWithAndRemember(launcherId: string, targets: DirEntryInfo[]) {
-    if (targets.length === 0) return;
-    await this.openWith(
-      launcherId,
-      targets.map((item) => item.path)
-    );
-    this.setDefaultLauncherForTargets(launcherId, targets);
-  }
-
   async openDefault(path: string) {
     try {
       await api.openDefault(path);
@@ -858,8 +867,8 @@ class AppState {
       tab.path
     );
     if (result && clip.mode === "cut" && result.succeeded.length > 0) {
+      // 只清 App 內部狀態；系統剪貼簿保留（與檔案總管行為一致，可再次貼上或自行覆蓋）
       this.clipboard = null;
-      void api.clearFileClipboard().catch(() => {});
     }
   }
 
@@ -1611,14 +1620,28 @@ class AppState {
     const defaultKey = primaryFile ? defaultKeyForExtension(primaryFile.extension) : null;
     const defaultId = defaultKey ? this.openWithDefaults[defaultKey] : undefined;
     let availableCount = 0;
+    const defaultCandidates: Launcher[] = [];
     for (const launcher of this.launchers) {
       if (!launcher.available || launcher.kind === "terminal") continue;
       availableCount += 1;
+      defaultCandidates.push(launcher);
       const isDefault = launcher.id === defaultId;
       items.push({
         label: launcher.name + (isDefault ? t("context.defaultSuffix") : ""),
         icon: launcher.icon ?? "code",
-        action: () => void this.openWithAndRemember(launcher.id, targets),
+        // 只開啟一次，不會默默改掉雙擊預設程式
+        action: () => void this.openWith(launcher.id, paths),
+      });
+    }
+    if (defaultCandidates.length > 0 && fileTargets.length > 0) {
+      items.push({
+        type: "submenu",
+        label: t("context.setDefaultOpenWith"),
+        items: defaultCandidates.map((launcher) => ({
+          label: launcher.name + (launcher.id === defaultId ? t("context.defaultSuffix") : ""),
+          icon: launcher.icon ?? "code",
+          action: () => this.setDefaultLauncherForTargets(launcher.id, targets),
+        })),
       });
     }
     if (items.length > 0) items.push({ type: "separator" });
@@ -1701,6 +1724,22 @@ class AppState {
       icon: "external",
       items: this.buildOpenWithItems(targets.length > 0 ? targets : [primary], primary.isDir),
     });
+    if (isWindows()) {
+      const clickX = event.clientX;
+      const clickY = event.clientY;
+      items.push({
+        label: t("context.windowsShellMenu"),
+        icon: "settings",
+        action: () => {
+          // 等自訂選單關閉後再叫出 Windows 原生選單
+          window.setTimeout(() => {
+            void api
+              .showWindowsShellMenu(primary.path, clickX, clickY)
+              .catch((err) => this.errorToast(err));
+          }, 30);
+        },
+      });
+    }
     if (
       targets.length === 2 &&
       targets.every((target) => !target.isDir)
@@ -1818,6 +1857,23 @@ class AppState {
         icon: "folder-open",
         action: () => void this.reveal(tab.path),
       },
+      ...(isWindows()
+        ? [
+            {
+              label: t("context.windowsShellMenu"),
+              icon: "settings",
+              action: () => {
+                const clickX = event.clientX;
+                const clickY = event.clientY;
+                window.setTimeout(() => {
+                  void api
+                    .showWindowsShellMenu(tab.path, clickX, clickY)
+                    .catch((err) => this.errorToast(err));
+                }, 30);
+              },
+            } satisfies MenuItem,
+          ]
+        : []),
       {
         label: t("context.refresh"),
         icon: "refresh",
@@ -1855,8 +1911,22 @@ class AppState {
     this.conflictResolver = null;
   }
 
+  /// 開啟新對話框前，先讓尚未關閉的舊對話框 Promise 以取消結束，避免永遠 pending
+  private settlePendingDialogs() {
+    const confirm = this.confirmResolver;
+    const prompt = this.promptResolver;
+    const conflict = this.conflictResolver;
+    this.confirmResolver = null;
+    this.promptResolver = null;
+    this.conflictResolver = null;
+    confirm?.(false);
+    prompt?.(null);
+    conflict?.(null);
+  }
+
   confirm(opts: { title: string; message: string; confirmLabel?: string; danger?: boolean }) {
     return new Promise<boolean>((resolve) => {
+      this.settlePendingDialogs();
       this.confirmResolver = resolve;
       this.dialog = { type: "confirm", ...opts };
     });
@@ -1871,6 +1941,7 @@ class AppState {
 
   prompt(opts: { title: string; initial: string; placeholder?: string; confirmLabel?: string }) {
     return new Promise<string | null>((resolve) => {
+      this.settlePendingDialogs();
       this.promptResolver = resolve;
       this.dialog = { type: "prompt", ...opts };
     });
@@ -1890,6 +1961,7 @@ class AppState {
     kind: "copy" | "move"
   ) {
     return new Promise<ConflictPolicy | null>((resolve) => {
+      this.settlePendingDialogs();
       this.conflictResolver = resolve;
       this.dialog = { type: "conflict", conflicts, sources, destDir, kind };
     });

@@ -324,9 +324,29 @@
         : [entry.path];
     pendingDrag = { x: event.clientX, y: event.clientY, paths, sourcePaneId: paneId };
     pointerDragging = false;
+    // 捕捉指標，讓游標拖出視窗邊界時仍能收到 pointermove 以啟動系統拖曳
+    try {
+      const captureEl = event.currentTarget as HTMLElement | null;
+      captureEl?.setPointerCapture(event.pointerId);
+    } catch {
+      // ignore
+    }
     window.addEventListener("pointermove", onWindowPointerMove);
     window.addEventListener("pointerup", onWindowPointerUp);
     window.addEventListener("pointercancel", onWindowPointerUp);
+  }
+
+  /// 拖出 App 視窗：改由系統原生拖曳接手（可拖放至 Finder／檔案總管）
+  function startExternalDrag(paths: string[]) {
+    pendingDrag = null;
+    pointerDragging = false;
+    removePointerDragListeners();
+    document.body.classList.remove("dragging-files");
+    suppressClick = true;
+    setTimeout(() => {
+      suppressClick = false;
+    }, 0);
+    void api.startDrag(paths).catch((err) => app.errorToast(err));
   }
 
   function onWindowPointerMove(event: PointerEvent) {
@@ -335,6 +355,17 @@
       const dx = event.clientX - pendingDrag.x;
       const dy = event.clientY - pendingDrag.y;
       if (dx * dx + dy * dy < 25) return;
+      const outsideWindow =
+        event.clientX < 0 ||
+        event.clientY < 0 ||
+        event.clientX >= window.innerWidth ||
+        event.clientY >= window.innerHeight;
+      if (outsideWindow) {
+        const drag = pendingDrag;
+        app.activatePane(drag.sourcePaneId);
+        startExternalDrag(drag.paths);
+        return;
+      }
       pointerDragging = true;
       document.body.classList.add("dragging-files");
       app.activatePane(pendingDrag.sourcePaneId);

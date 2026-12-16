@@ -4,7 +4,7 @@ use std::path::Path;
 
 #[cfg(target_os = "macos")]
 mod platform {
-    use objc2::rc::{autoreleasepool, Retained};
+    use objc2::rc::{Retained, autoreleasepool};
     use objc2::runtime::{AnyClass, ProtocolObject};
     use objc2_app_kit::{NSPasteboard, NSPasteboardWriting};
     use objc2_foundation::{NSArray, NSString, NSURL};
@@ -44,19 +44,18 @@ mod platform {
                 return Ok(None);
             };
             let classes = NSArray::from_slice(&[url_cls]);
-            let Some(objects) =
-                (unsafe { pb.readObjectsForClasses_options(&classes, None) })
+            let Some(objects) = (unsafe { pb.readObjectsForClasses_options(&classes, None) })
             else {
                 return Ok(None);
             };
             let mut paths = Vec::new();
             for obj in objects.iter() {
-                if let Some(url) = obj.downcast_ref::<NSURL>() {
-                    if let Some(path) = url.path() {
-                        let s = path.to_string();
-                        if !s.is_empty() {
-                            paths.push(s);
-                        }
+                if let Some(url) = obj.downcast_ref::<NSURL>()
+                    && let Some(path) = url.path()
+                {
+                    let s = path.to_string();
+                    if !s.is_empty() {
+                        paths.push(s);
                     }
                 }
             }
@@ -71,29 +70,21 @@ mod platform {
             }
         })
     }
-
-    pub fn clear() -> Result<(), String> {
-        autoreleasepool(|_| {
-            let pb = NSPasteboard::generalPasteboard();
-            pb.clearContents();
-            Ok(())
-        })
-    }
 }
 
 #[cfg(target_os = "windows")]
 mod platform {
     use std::mem::size_of;
     use std::os::windows::ffi::OsStrExt;
-    use windows::core::{BOOL, PCWSTR};
     use windows::Win32::Foundation::HANDLE;
     use windows::Win32::System::DataExchange::{
         CloseClipboard, EmptyClipboard, GetClipboardData, IsClipboardFormatAvailable,
         OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
     };
-    use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+    use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
     use windows::Win32::System::Ole::{CF_HDROP, DROPEFFECT_COPY, DROPEFFECT_MOVE};
-    use windows::Win32::UI::Shell::{DragQueryFileW, DROPFILES, HDROP};
+    use windows::Win32::UI::Shell::{DROPFILES, DragQueryFileW, HDROP};
+    use windows::core::{BOOL, PCWSTR};
 
     fn wide(s: &str) -> Vec<u16> {
         s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -105,7 +96,7 @@ mod platform {
 
     pub fn write(paths: &[String], cut: bool) -> Result<(), String> {
         if paths.is_empty() {
-            return clear();
+            return Ok(());
         }
         unsafe {
             OpenClipboard(None).map_err(|e| format!("OpenClipboard: {}", e.message()))?;
@@ -154,8 +145,9 @@ mod platform {
                             DROPEFFECT_COPY.0
                         };
                         let _ = GlobalUnlock(h2);
-                        SetClipboardData(fmt, Some(HANDLE(h2.0)))
-                            .map_err(|e| format!("SetClipboardData(DropEffect): {}", e.message()))?;
+                        SetClipboardData(fmt, Some(HANDLE(h2.0))).map_err(|e| {
+                            format!("SetClipboardData(DropEffect): {}", e.message())
+                        })?;
                     }
                 }
                 Ok(())
@@ -218,35 +210,13 @@ mod platform {
             result
         }
     }
-
-    pub fn clear() -> Result<(), String> {
-        unsafe {
-            OpenClipboard(None).map_err(|e| format!("OpenClipboard: {}", e.message()))?;
-            let res = EmptyClipboard().map_err(|e| format!("EmptyClipboard: {}", e.message()));
-            let _ = CloseClipboard();
-            res
-        }
-    }
 }
 
 #[cfg(target_os = "linux")]
 mod platform {
+    use crate::util::percent_encode_path;
     use std::io::Write;
-    use std::path::PathBuf;
     use std::process::{Command, Stdio};
-
-    fn percent_encode_path(path: &str) -> String {
-        let mut out = String::new();
-        for &b in path.as_bytes() {
-            let ch = b as char;
-            if b.is_ascii_alphanumeric() || matches!(ch, '/' | '-' | '_' | '.' | '~') {
-                out.push(ch);
-            } else {
-                out.push_str(&format!("%{b:02X}"));
-            }
-        }
-        out
-    }
 
     fn percent_decode(input: &str) -> String {
         let bytes = input.as_bytes();
@@ -285,59 +255,88 @@ mod platform {
         std::env::var_os("WAYLAND_DISPLAY").is_some()
     }
 
+    /// 依序嘗試可用的剪貼簿工具：Wayland 用 wl-copy，X11 用 xclip，最後退回 xsel
+    fn write_candidates<'a>(mime: &'a str) -> Vec<(&'static str, Vec<&'a str>)> {
+        if use_wayland() {
+            return vec![("wl-copy", vec!["--type", mime])];
+        }
+        vec![
+            ("xclip", vec!["-selection", "clipboard", "-t", mime, "-i"]),
+            ("xsel", vec!["--clipboard", "--input"]),
+        ]
+    }
+
+    fn read_candidates<'a>(mime: &'a str) -> Vec<(&'static str, Vec<&'a str>)> {
+        if use_wayland() {
+            return vec![("wl-paste", vec!["--no-newline", "--type", mime])];
+        }
+        vec![
+            ("xclip", vec!["-selection", "clipboard", "-t", mime, "-o"]),
+            ("xsel", vec!["--clipboard", "--output"]),
+        ]
+    }
+
     fn write_mime(mime: &str, content: &str) -> Result<(), String> {
-        let (program, args): (&str, Vec<&str>) = if use_wayland() {
-            ("wl-copy", vec!["--type", mime])
-        } else {
-            ("xclip", vec!["-selection", "clipboard", "-t", mime, "-i"])
-        };
-        let mut child = Command::new(program)
-            .args(&args)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|e| format!("{program}: {e}"))?;
-        if let Some(mut stdin) = child.stdin.take() {
-            stdin
-                .write_all(content.as_bytes())
-                .map_err(|e| e.to_string())?;
+        let candidates = write_candidates(mime);
+        let mut last_err = String::new();
+        for (program, args) in candidates {
+            let spawn = Command::new(program)
+                .args(&args)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn();
+            let mut child = match spawn {
+                Ok(child) => child,
+                Err(err) => {
+                    last_err = format!("{program}: {err}");
+                    continue;
+                }
+            };
+            if let Some(mut stdin) = child.stdin.take() {
+                if let Err(err) = stdin.write_all(content.as_bytes()) {
+                    last_err = format!("{program}: {err}");
+                    continue;
+                }
+            }
+            match child.wait() {
+                Ok(status) if status.success() => return Ok(()),
+                Ok(status) => last_err = format!("{program} exited with {status}"),
+                Err(err) => last_err = format!("{program}: {err}"),
+            }
         }
-        let status = child.wait().map_err(|e| e.to_string())?;
-        if status.success() {
-            Ok(())
+        Err(if last_err.is_empty() {
+            "no clipboard tool found (install wl-clipboard or xclip)".to_string()
         } else {
-            Err(format!("{program} exited with {status}"))
-        }
+            last_err
+        })
     }
 
     fn read_mime(mime: &str) -> Option<String> {
-        let (program, args): (&str, Vec<&str>) = if use_wayland() {
-            ("wl-paste", vec!["--no-newline", "--type", mime])
-        } else {
-            ("xclip", vec!["-selection", "clipboard", "-t", mime, "-o"])
-        };
-        let output = Command::new(program).args(&args).output().ok()?;
-        if !output.status.success() {
-            return None;
+        for (program, args) in read_candidates(mime) {
+            let Ok(output) = Command::new(program).args(&args).output() else {
+                continue;
+            };
+            if !output.status.success() || output.stdout.is_empty() {
+                continue;
+            }
+            return Some(String::from_utf8_lossy(&output.stdout).into_owned());
         }
-        Some(String::from_utf8_lossy(&output.stdout).into_owned())
+        None
     }
 
     pub fn write(paths: &[String], cut: bool) -> Result<(), String> {
         if paths.is_empty() {
-            return clear();
+            return Ok(());
         }
         let uris: Vec<String> = paths.iter().map(|p| path_to_uri(p)).collect();
         let uri_list = uris.join("\r\n");
-        let mime = if cut {
+        if cut {
             let content = format!("cut\n{}", uris.join("\n"));
             return write_mime("x-special/gnome-copied-files", &content)
                 .or_else(|_| write_mime("text/uri-list", &uri_list));
-        } else {
-            "text/uri-list"
-        };
-        write_mime(mime, &uri_list)
+        }
+        write_mime("text/uri-list", &uri_list)
     }
 
     pub fn read() -> Result<Option<(Vec<String>, bool)>, String> {
@@ -368,45 +367,11 @@ mod platform {
                     }
                 }
             }
-        } else if !cut {
-            // 只有 x-special 是 copy 時仍可
         }
         if paths.is_empty() {
-            // x-special 不存在但 text/uri-list 有內容的情況已處理
             return Ok(None);
         }
-        let _ = PathBuf::new();
         Ok(Some((paths, cut)))
-    }
-
-    pub fn clear() -> Result<(), String> {
-        let (program, args): (&str, Vec<&str>) = if use_wayland() {
-            ("wl-copy", vec!["--clear"])
-        } else {
-            ("xclip", vec!["-selection", "clipboard", "-i", "-t", "text/plain"])
-        };
-        if program == "xclip" {
-            // 無法真正清空 xclip 選擇，寫入空字串即可
-            let mut child = match Command::new(program)
-                .args(&args)
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-            {
-                Ok(c) => c,
-                Err(_) => return Ok(()),
-            };
-            let _ = child.wait();
-            return Ok(());
-        }
-        let _ = Command::new(program)
-            .args(&args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
-        Ok(())
     }
 }
 
@@ -417,9 +382,6 @@ mod platform {
     }
     pub fn read() -> Result<Option<(Vec<String>, bool)>, String> {
         Ok(None)
-    }
-    pub fn clear() -> Result<(), String> {
-        Ok(())
     }
 }
 
@@ -456,10 +418,3 @@ pub fn read_file_clipboard() -> AppResult<Option<ClipboardFiles>> {
         }
     }))
 }
-
-/// 清除系統剪貼簿（剪下／移動完成後呼叫）
-#[tauri::command]
-pub fn clear_file_clipboard() -> AppResult<()> {
-    platform::clear().map_err(clipboard_error)
-}
-
