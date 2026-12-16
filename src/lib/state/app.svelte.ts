@@ -200,6 +200,7 @@ class AppState {
   dragTab: { paneId: string; tabId: string } | null = null;
   private undoing = false;
   private entriesCache = new WeakMap<object, Map<string, DirEntryInfo[]>>();
+  private searchCache = new WeakMap<object, Map<string, DirEntryInfo[]>>();
   watchedPaths = new Set<string>();
   private unlisteners: UnlistenFn[] = [];
   private saveTimer: ReturnType<typeof setTimeout> | null = null;
@@ -590,7 +591,21 @@ class AppState {
 
   // ---------- 顯示與排序 ----------
   getDisplayEntries(tab: PaneTab): DirEntryInfo[] {
-    if (tab.search) return tab.search.results;
+    if (tab.search) {
+      const results = tab.search.results;
+      const key = `search|${results.length}|${tab.sortKey}|${tab.sortDir}|${this.locale}`;
+      let cache = this.searchCache.get(results);
+      const hit = cache?.get(key);
+      if (hit) return hit;
+      const sorted = sortEntries(results, tab.sortKey, tab.sortDir, this.locale);
+      if (!cache) {
+        cache = new Map();
+        this.searchCache.set(results, cache);
+      }
+      if (cache.size > 8) cache.clear();
+      cache.set(key, sorted);
+      return sorted;
+    }
     return this.getEntries(tab);
   }
 
@@ -630,8 +645,6 @@ class AppState {
   }
 
   toggleSort(tab: PaneTab, key: ColumnKey) {
-    // 進階搜尋結果固定依路徑排序，目錄欄也不能排序
-    if (tab.search || key === "dir") return;
     if (tab.sortKey === key) {
       tab.sortDir = (tab.sortDir === "asc" ? "desc" : "asc") as SortDir;
     } else {

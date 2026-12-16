@@ -101,6 +101,9 @@ export function sortEntries(
     if (a.isDir !== b.isDir) return a.isDir ? -1 : 1;
     let diff = 0;
     switch (key) {
+      case "dir":
+        diff = collator.compare(dirname(a.path), dirname(b.path));
+        break;
       case "size":
         diff = a.size - b.size;
         break;

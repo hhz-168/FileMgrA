@@ -100,7 +100,6 @@
     "modified": "修改時間",
     "type": "類型",
     "dir": "目錄",
-    "searchSortDisabled": "進階搜尋結果無法排序",
     "emptyFolder": "這個資料夾是空的",
     "noMatches": "沒有符合篩選條件的項目",
     "noResults": "找不到符合的項目",

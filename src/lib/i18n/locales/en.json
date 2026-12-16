@@ -100,7 +100,6 @@
     "modified": "Modified",
     "type": "Type",
     "dir": "Folder",
-    "searchSortDisabled": "Advanced search results cannot be sorted",
     "emptyFolder": "This folder is empty",
     "noMatches": "No items match the filter",
     "noResults": "No matching items found",

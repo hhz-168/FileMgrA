@@ -211,7 +211,7 @@ export type UndoAction =
   | { kind: "copy"; destinations: string[] }
   | { kind: "move"; items: { from: string; to: string }[] };
 
-export type SortKey = "name" | "size" | "modified" | "type";
+export type SortKey = "name" | "dir" | "size" | "modified" | "type";
 export type SortDir = "asc" | "desc";
 
 export type LayoutPreset = "1" | "2v" | "2h" | "3v" | "4v" | "4grid";

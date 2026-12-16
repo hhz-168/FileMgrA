@@ -46,7 +46,6 @@
   const effectiveDropDir = $derived(app.dragHoverDir ?? app.externalDropDir);
 
   const columns = $derived(app.getDisplayColumns(tab));
-  const isSearch = $derived(Boolean(tab.search));
   const widths = $derived(app.columnWidths);
   const gridTemplate = $derived(
     `${columns.map((col) => `${widths[col]}px`).join(" ")} minmax(0, 1fr)`
@@ -286,8 +285,6 @@
   }
 
   function sortHeader(key: ColumnKey) {
-    // 進階搜尋結果不可排序
-    if (tab.search || key === "dir") return;
     app.activatePane(paneId);
     app.toggleSort(tab, key);
   }
@@ -449,21 +446,15 @@
       style={isGrid || entries.length === 0 ? undefined : `min-width: ${totalColumnsWidth}px`}
     >
       {#if !isGrid}
-        <div class="list-header" class:search-mode={isSearch} style="grid-template-columns: {gridTemplate}">
+        <div class="list-header" style="grid-template-columns: {gridTemplate}">
           {#each columns as col (col)}
             <div class="hcell" class:right={col === "size"}>
-              {#if isSearch}
-                <span class="th static" title={$t("list.searchSortDisabled")}>
-                  <span class="th-label">{columnLabel(col)}</span>
-                </span>
-              {:else}
-                <button type="button" class="th" onclick={() => sortHeader(col)}>
-                  <span class="th-label">{columnLabel(col)}</span>
-                  {#if tab.sortKey === col}
-                    <span class="sort-arrow">{tab.sortDir === "asc" ? "▲" : "▼"}</span>
-                  {/if}
-                </button>
-              {/if}
+              <button type="button" class="th" onclick={() => sortHeader(col)}>
+                <span class="th-label">{columnLabel(col)}</span>
+                {#if tab.sortKey === col}
+                  <span class="sort-arrow">{tab.sortDir === "asc" ? "▲" : "▼"}</span>
+                {/if}
+              </button>
               <span
                 class="col-resizer"
                 role="separator"
@@ -720,19 +711,6 @@
   .th:hover {
     background: var(--bg-hover);
     color: var(--text-muted);
-  }
-
-  .th.static {
-    cursor: default;
-  }
-
-  .th.static:hover {
-    background: transparent;
-    color: inherit;
-  }
-
-  .list-header.search-mode .th-label {
-    cursor: default;
   }
 
   .sort-arrow {
