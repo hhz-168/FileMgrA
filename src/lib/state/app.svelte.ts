@@ -100,7 +100,7 @@ export const COLUMN_MIN_WIDTH: Record<ColumnKey, number> = {
   type: 56,
 };
 
-export const COLUMN_MAX_WIDTH = 640;
+export const COLUMN_MAX_WIDTH = 1024;
 
 export const DEFAULT_COLUMN_WIDTHS: ColumnWidths = {
   name: 280,
