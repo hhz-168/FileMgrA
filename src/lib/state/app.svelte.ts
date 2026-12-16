@@ -35,6 +35,8 @@ import type {
   RenameState,
   SearchBatch,
   SearchDone,
+  SftpAuthMethod,
+  SftpLoginResult,
   SortDir,
   SortKey,
   SystemDirs,
@@ -146,8 +148,14 @@ function withSftpUsername(location: NetworkLocation, username: string): NetworkL
   };
 }
 
-type PromptLoginResult = { username: string; password: string };
-type PromptValue = string | PromptLoginResult;
+type PromptValue = string | null;
+
+function sftpAuthMethodOf(location: NetworkLocation): SftpAuthMethod {
+  if (location.authMethod === "key" || location.authMethod === "password") {
+    return location.authMethod;
+  }
+  return location.keyPath?.trim() ? "key" : "password";
+}
 
 let idCounter = 0;
 function newId(prefix: string): string {
@@ -313,6 +321,11 @@ class AppState {
   private sessionPasswords: Record<string, string> = {};
   /// 於登入視窗輸入的 SFTP 使用者名稱（依網路位置 id 暫存，不寫入設定檔）
   private sessionSftpUsernames: Record<string, string> = {};
+  /// 直接以網址列輸入 SFTP 時，於本次工作階段沿用的驗證設定
+  private sessionSftpSettings: Record<
+    string,
+    { authMethod: SftpAuthMethod; keyPath: string; rememberPassword: boolean }
+  > = {};
   clipboard = $state<ClipboardState | null>(null);
   toasts = $state<Toast[]>([]);
   operations = $state<Operation[]>([]);
@@ -338,7 +351,8 @@ class AppState {
   private toastSeq = 0;
   private refreshTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private confirmResolver: ((value: boolean) => void) | null = null;
-  private promptResolver: ((value: PromptValue | null) => void) | null = null;
+  private promptResolver: ((value: PromptValue) => void) | null = null;
+  private sftpLoginResolver: ((value: SftpLoginResult | null) => void) | null = null;
   private conflictResolver: ((value: ConflictPolicy | null) => void) | null = null;
 
   // ---------- 啟動 ----------
@@ -1806,7 +1820,37 @@ class AppState {
 
   async saveNetworkLocation(input: NetworkLocationInput) {
     try {
+      const previous = input.id
+        ? this.networkLocations.find((item) => item.id === input.id)
+        : undefined;
       await api.saveNetworkLocation(input);
+      if (input.kind === "sftp") {
+        const key = sftpCacheKey({
+          id: input.id ?? "",
+          name: input.name,
+          kind: "sftp",
+          address: input.address,
+          username: input.username ?? null,
+        });
+        if (key.includes("@")) {
+          if (input.authMethod === "key") {
+            // 改用 SSH 金鑰：清除系統憑證中的密碼，並以空字串標記工作階段已處理登入
+            this.sessionPasswords[key] = "";
+            await api.sftpDeletePassword(key).catch(() => {});
+          } else if (!input.rememberPassword) {
+            // 取消記住密碼：只清除系統憑證，保留本次工作階段記憶體中的密碼避免重新詢問
+            await api.sftpDeletePassword(key).catch(() => {});
+          }
+        }
+        // 位址或帳號改變後，清除舊 authority 遺留在系統憑證管理員中的密碼
+        if (previous && previous.kind === "sftp") {
+          const oldKey = sftpCacheKey(previous);
+          if (oldKey.includes("@") && oldKey !== key) {
+            delete this.sessionPasswords[oldKey];
+            await api.sftpDeletePassword(oldKey).catch(() => {});
+          }
+        }
+      }
       await this.refreshNetworkLocations();
       return true;
     } catch (err) {
@@ -1848,45 +1892,171 @@ class AppState {
     this.networkStatus = nextStatus;
   }
 
-  async mountNetwork(location: NetworkLocation, navigate = true, password?: string) {
-    let effectiveLocation = location;
-    if (location.kind === "sftp" && !sftpLoginUsername(location)) {
-      const cachedUser = this.sessionSftpUsernames[location.id];
-      if (cachedUser) effectiveLocation = withSftpUsername(location, cachedUser);
+  /// 合併本次工作階段暫存的 SFTP 使用者名稱與驗證設定
+  private effectiveSftpLocation(location: NetworkLocation): NetworkLocation {
+    if (location.kind !== "sftp") return location;
+    let next = location;
+    if (!sftpLoginUsername(next)) {
+      const cachedUser = this.sessionSftpUsernames[next.id];
+      if (cachedUser) next = withSftpUsername(next, cachedUser);
     }
+    const override = this.sessionSftpSettings[next.id];
+    if (override && !next.authMethod && !next.keyPath) {
+      next = {
+        ...next,
+        authMethod: override.authMethod,
+        keyPath: override.keyPath || null,
+        rememberPassword: override.rememberPassword,
+      };
+    }
+    return next;
+  }
+
+  private askSftpLogin(location: NetworkLocation, titleKey: string) {
+    return new Promise<SftpLoginResult | null>((resolve) => {
+      this.settlePendingDialogs();
+      this.sftpLoginResolver = resolve;
+      this.dialog = {
+        type: "sftpLogin",
+        title: t(titleKey),
+        username: sftpLoginUsername(location),
+        authMethod: sftpAuthMethodOf(location),
+        keyPath: location.keyPath ?? "",
+        rememberPassword: location.rememberPassword === true,
+        confirmLabel: t("dialog.networkConnect"),
+      };
+    });
+  }
+
+  /// 套用 SFTP 登入視窗的設定；已儲存的網路位置會同步寫回設定檔
+  private async applySftpLogin(
+    baseLocation: NetworkLocation,
+    current: NetworkLocation,
+    previousKey: string | null,
+    entered: SftpLoginResult
+  ): Promise<{ location: NetworkLocation; cacheKey: string; password: string | null }> {
+    let next: NetworkLocation = {
+      ...withSftpUsername(current, entered.username),
+      username: entered.username,
+      authMethod: entered.authMethod,
+      keyPath: entered.authMethod === "key" ? entered.keyPath || null : null,
+      rememberPassword: entered.authMethod === "password" ? entered.rememberPassword : false,
+    };
+    const cacheKey = sftpCacheKey(next);
+    if (previousKey && previousKey !== cacheKey) {
+      // 只清除本次工作階段的快取；舊 authority 的系統憑證保留，
+      // 避免使用者只是修正打錯的帳號或切換帳號時就永久刪除原本的密碼。
+      delete this.sessionPasswords[previousKey];
+    }
+    this.sessionSftpUsernames[baseLocation.id] = entered.username;
+    const isSavedLocation = !baseLocation.id.startsWith("sftp-direct:");
+    if (isSavedLocation) {
+      try {
+        await api.saveNetworkLocation({
+          id: baseLocation.id,
+          name: baseLocation.name,
+          kind: "sftp",
+          address: next.address,
+          username: entered.username,
+          authMethod: entered.authMethod,
+          keyPath: next.keyPath,
+          rememberPassword: next.rememberPassword,
+        });
+        await this.refreshNetworkLocations();
+      } catch (err) {
+        this.errorToast(err);
+      }
+    } else {
+      this.sessionSftpSettings[baseLocation.id] = {
+        authMethod: entered.authMethod,
+        keyPath: entered.keyPath,
+        rememberPassword: entered.rememberPassword,
+      };
+    }
+    let password: string | null = null;
+    if (entered.authMethod === "password") {
+      password = entered.password;
+      this.sessionPasswords[cacheKey] = entered.password;
+    } else {
+      // 使用 SSH 金鑰：以空字串標記此 authority 已處理過登入
+      this.sessionPasswords[cacheKey] = "";
+    }
+    return { location: next, cacheKey, password };
+  }
+
+  /// 連線成功後才寫入或清除系統憑證管理員，避免錯誤密碼覆蓋已儲存的憑證
+  private async persistSftpCredential(
+    location: NetworkLocation,
+    cacheKey: string,
+    password: string | null
+  ) {
+    if (location.kind !== "sftp" || !cacheKey.includes("@")) return;
+    const method = sftpAuthMethodOf(location);
+    if (method === "password" && location.rememberPassword === true && password) {
+      try {
+        await api.sftpSavePassword(cacheKey, password);
+      } catch (err) {
+        this.errorToast(err);
+      }
+    } else if (method === "key" || location.rememberPassword !== true) {
+      await api.sftpDeletePassword(cacheKey).catch(() => {});
+    }
+  }
+
+  async mountNetwork(location: NetworkLocation, navigate = true, password?: string) {
+    let effectiveLocation = this.effectiveSftpLocation(location);
     let cacheKey = location.kind === "sftp" ? sftpCacheKey(effectiveLocation) : null;
     this.networkStatus = { ...this.networkStatus, [location.id]: "connecting" };
     try {
-      let pw: string | undefined;
+      let pw: string | null = null;
+      // 本次密碼是否來自系統憑證管理員；僅在此情況下驗證失敗並取消才刪除已儲存憑證
+      let usingStoredPassword = false;
       if (cacheKey) {
-        if (password !== undefined) {
+        const method = sftpAuthMethodOf(effectiveLocation);
+        if (password !== undefined && method === "password") {
           pw = password;
-          this.sessionPasswords[cacheKey] = password;
-        } else if (cacheKey.includes("@") && cacheKey in this.sessionPasswords) {
-          pw = this.sessionPasswords[cacheKey];
+          if (cacheKey.includes("@")) this.sessionPasswords[cacheKey] = password;
+        } else if (method === "key") {
+          // 使用 SSH 金鑰：直接連線，不再詢問密碼
+          if (cacheKey.includes("@")) this.sessionPasswords[cacheKey] = "";
+          pw = null;
         } else {
-          // 首次連線 SFTP：詢問帳號與密碼（密碼可留空直接使用 SSH 金鑰），不寫入設定檔
-          const entered = await this.promptSftpLogin({
-            title: t("dialog.sftpLoginTitle"),
-            username: sftpLoginUsername(effectiveLocation),
-            usernameLabel: t("dialog.usernameLabel"),
-            usernamePlaceholder: t("dialog.sftpUsernamePlaceholder"),
-            placeholder: t("dialog.sftpLoginPlaceholder"),
-            confirmLabel: t("dialog.networkConnect"),
-            allowEmpty: true,
-          });
-          if (entered === null) {
-            this.clearNetworkStatus(location.id);
-            return null;
+          if (cacheKey.includes("@") && this.sessionPasswords[cacheKey]) {
+            pw = this.sessionPasswords[cacheKey];
+          } else if (cacheKey.includes("@")) {
+            // 已勾選記住密碼，或直接輸入網址，先嘗試系統憑證管理員中的密碼
+            const canUseSaved =
+              effectiveLocation.rememberPassword === true ||
+              location.id.startsWith("sftp-direct:");
+            if (canUseSaved) {
+              const saved = await api.sftpLoadPassword(cacheKey).catch(() => null);
+              if (saved) {
+                pw = saved;
+                usingStoredPassword = true;
+                this.sessionPasswords[cacheKey] = saved;
+              }
+            }
           }
-          this.sessionSftpUsernames[location.id] = entered.username;
-          effectiveLocation = withSftpUsername(effectiveLocation, entered.username);
-          cacheKey = sftpCacheKey(effectiveLocation);
-          pw = entered.password;
-          this.sessionPasswords[cacheKey] = entered.password;
+          if (pw === null) {
+            const entered = await this.askSftpLogin(effectiveLocation, "dialog.sftpLoginTitle");
+            if (entered === null) {
+              this.clearNetworkStatus(location.id);
+              return null;
+            }
+            const applied = await this.applySftpLogin(
+              location,
+              effectiveLocation,
+              cacheKey,
+              entered
+            );
+            effectiveLocation = applied.location;
+            cacheKey = applied.cacheKey;
+            pw = applied.password;
+            usingStoredPassword = false;
+          }
         }
       } else {
-        pw = password;
+        pw = password ?? null;
       }
       let mountPath: string | null = null;
       for (let attempt = 0; attempt < 3; attempt++) {
@@ -1908,37 +2078,42 @@ class AppState {
             (appErr.code === "AUTH_REQUIRED" || appErr.code === "AUTH_FAILED");
           if (!authError || attempt >= 2) throw err;
           this.networkStatus = { ...this.networkStatus, [location.id]: "connecting" };
-          const entered = await this.promptSftpLogin({
-            title: t(
-              appErr.code === "AUTH_FAILED"
-                ? "dialog.sftpAuthFailedTitle"
-                : "dialog.sftpPasswordTitle"
-            ),
-            username: sftpLoginUsername(effectiveLocation),
-            usernameLabel: t("dialog.usernameLabel"),
-            usernamePlaceholder: t("dialog.sftpUsernamePlaceholder"),
-            placeholder: t("dialog.sftpPasswordPlaceholder"),
-            confirmLabel: t("dialog.networkConnect"),
-          });
+          const entered = await this.askSftpLogin(
+            effectiveLocation,
+            appErr.code === "AUTH_FAILED"
+              ? "dialog.sftpAuthFailedTitle"
+              : "dialog.sftpPasswordTitle"
+          );
           if (entered === null) {
-            // 使用者取消輸入：不顯示錯誤提示
-            if (cacheKey) delete this.sessionPasswords[cacheKey];
+            // 使用者取消輸入：不顯示錯誤提示；
+            // 只有驗證失敗的是系統憑證管理員中的密碼時才移除該已儲存密碼，
+            // 避免使用者手動打錯密碼後取消，就清掉原本正確的已儲存密碼。
+            if (cacheKey) {
+              delete this.sessionPasswords[cacheKey];
+              if (
+                usingStoredPassword &&
+                sftpAuthMethodOf(effectiveLocation) === "password"
+              ) {
+                await api.sftpDeletePassword(cacheKey).catch(() => {});
+              }
+            }
             this.clearNetworkStatus(location.id);
             return null;
           }
-          if (!entered.password) throw err;
-          const previousKey = cacheKey;
-          this.sessionSftpUsernames[location.id] = entered.username;
-          effectiveLocation = withSftpUsername(effectiveLocation, entered.username);
-          cacheKey = sftpCacheKey(effectiveLocation);
-          if (previousKey && previousKey !== cacheKey) {
-            delete this.sessionPasswords[previousKey];
-          }
-          pw = entered.password;
-          this.sessionPasswords[cacheKey] = entered.password;
+          const applied = await this.applySftpLogin(
+            location,
+            effectiveLocation,
+            cacheKey,
+            entered
+          );
+          effectiveLocation = applied.location;
+          cacheKey = applied.cacheKey;
+          pw = applied.password;
+          usingStoredPassword = false;
         }
       }
       if (!mountPath) throw new Error("mount failed");
+      if (cacheKey) await this.persistSftpCredential(effectiveLocation, cacheKey, pw);
       this.mountedNetworks = { ...this.mountedNetworks, [location.id]: mountPath };
       this.networkStatus = { ...this.networkStatus, [location.id]: "connected" };
       this.clearOfflineRootsFor(mountPath);
@@ -2108,11 +2283,7 @@ class AppState {
         try {
           if (!mountPath) {
             if (!location) continue;
-            let mountLocation = location;
-            if (location.kind === "sftp" && !sftpLoginUsername(location)) {
-              const cachedUser = this.sessionSftpUsernames[location.id];
-              if (cachedUser) mountLocation = withSftpUsername(location, cachedUser);
-            }
+            const mountLocation = this.effectiveSftpLocation(location);
             const cachedPw =
               location.kind === "sftp"
                 ? this.sessionPasswords[sftpCacheKey(mountLocation)]
@@ -2487,9 +2658,11 @@ class AppState {
     this.dialog = null;
     if (type === "confirm") this.confirmResolver?.(false);
     if (type === "prompt") this.promptResolver?.(null);
+    if (type === "sftpLogin") this.sftpLoginResolver?.(null);
     if (type === "conflict") this.conflictResolver?.(null);
     this.confirmResolver = null;
     this.promptResolver = null;
+    this.sftpLoginResolver = null;
     this.conflictResolver = null;
   }
 
@@ -2497,12 +2670,15 @@ class AppState {
   private settlePendingDialogs() {
     const confirm = this.confirmResolver;
     const prompt = this.promptResolver;
+    const sftpLogin = this.sftpLoginResolver;
     const conflict = this.conflictResolver;
     this.confirmResolver = null;
     this.promptResolver = null;
+    this.sftpLoginResolver = null;
     this.conflictResolver = null;
     confirm?.(false);
     prompt?.(null);
+    sftpLogin?.(null);
     conflict?.(null);
   }
 
@@ -2536,36 +2712,14 @@ class AppState {
     });
   }
 
-  promptSftpLogin(opts: {
-    title: string;
-    username: string;
-    usernameLabel?: string;
-    usernamePlaceholder?: string;
-    placeholder?: string;
-    confirmLabel?: string;
-    allowEmpty?: boolean;
-  }) {
-    return new Promise<PromptLoginResult | null>((resolve) => {
-      this.settlePendingDialogs();
-      this.promptResolver = (value) =>
-        resolve(value && typeof value !== "string" ? value : null);
-      this.dialog = {
-        type: "prompt",
-        title: opts.title,
-        initial: "",
-        placeholder: opts.placeholder,
-        confirmLabel: opts.confirmLabel,
-        password: true,
-        allowEmpty: opts.allowEmpty,
-        showUsername: true,
-        usernameInitial: opts.username,
-        usernameLabel: opts.usernameLabel,
-        usernamePlaceholder: opts.usernamePlaceholder,
-      };
-    });
+  resolveSftpLogin(value: SftpLoginResult | null) {
+    const resolver = this.sftpLoginResolver;
+    this.sftpLoginResolver = null;
+    this.dialog = null;
+    resolver?.(value);
   }
 
-  resolvePrompt(value: PromptValue | null) {
+  resolvePrompt(value: string | null) {
     const resolver = this.promptResolver;
     this.promptResolver = null;
     this.dialog = null;

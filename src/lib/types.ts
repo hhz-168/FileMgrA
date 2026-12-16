@@ -146,12 +146,17 @@ export type LauncherInput = {
   icon?: string | null;
 };
 
+export type SftpAuthMethod = "password" | "key";
+
 export type NetworkLocation = {
   id: string;
   name: string;
   kind: "smb" | "webdav" | "sftp";
   address: string;
   username?: string | null;
+  authMethod?: SftpAuthMethod | null;
+  keyPath?: string | null;
+  rememberPassword?: boolean | null;
 };
 
 export type NetworkLocationInput = {
@@ -160,6 +165,17 @@ export type NetworkLocationInput = {
   kind: "smb" | "webdav" | "sftp";
   address: string;
   username?: string | null;
+  authMethod?: SftpAuthMethod | null;
+  keyPath?: string | null;
+  rememberPassword?: boolean | null;
+};
+
+export type SftpLoginResult = {
+  username: string;
+  authMethod: SftpAuthMethod;
+  password: string;
+  keyPath: string;
+  rememberPassword: boolean;
 };
 
 export type ViewMode = "list" | "grid";
@@ -308,10 +324,15 @@ export type DialogState =
       confirmLabel?: string;
       password?: boolean;
       allowEmpty?: boolean;
-      showUsername?: boolean;
-      usernameInitial?: string;
-      usernameLabel?: string;
-      usernamePlaceholder?: string;
+    }
+  | {
+      type: "sftpLogin";
+      title: string;
+      username: string;
+      authMethod: SftpAuthMethod;
+      keyPath: string;
+      rememberPassword: boolean;
+      confirmLabel?: string;
     }
   | { type: "properties"; path: string }
   | { type: "launchers" }

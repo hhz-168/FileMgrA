@@ -80,6 +80,12 @@ export const api = {
     invoke<string>("mount_network_location", { location, password: password ?? null }),
   unmountNetworkLocation: (location: NetworkLocation, mountPath: string) =>
     invoke<void>("unmount_network_location", { location, mountPath }),
+  sftpSavePassword: (authority: string, password: string) =>
+    invoke<void>("sftp_save_password", { authority, password }),
+  sftpLoadPassword: (authority: string) =>
+    invoke<string | null>("sftp_load_password", { authority }),
+  sftpDeletePassword: (authority: string) =>
+    invoke<void>("sftp_delete_password", { authority }),
 
   compareFiles: (pathA: string, pathB: string) =>
     invoke<CompareResult>("compare_files", { pathA, pathB }),

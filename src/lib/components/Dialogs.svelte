@@ -9,6 +9,7 @@
   import PromptDialog from "./dialogs/PromptDialog.svelte";
   import PropertiesDialog from "./dialogs/PropertiesDialog.svelte";
   import SettingsDialog from "./dialogs/SettingsDialog.svelte";
+  import SftpLoginDialog from "./dialogs/SftpLoginDialog.svelte";
   import ShortcutsDialog from "./dialogs/ShortcutsDialog.svelte";
 </script>
 
@@ -28,10 +29,15 @@
       confirmLabel={app.dialog.confirmLabel}
       password={app.dialog.password}
       allowEmpty={app.dialog.allowEmpty}
-      showUsername={app.dialog.showUsername}
-      usernameInitial={app.dialog.usernameInitial}
-      usernameLabel={app.dialog.usernameLabel}
-      usernamePlaceholder={app.dialog.usernamePlaceholder}
+    />
+  {:else if app.dialog.type === "sftpLogin"}
+    <SftpLoginDialog
+      title={app.dialog.title}
+      username={app.dialog.username}
+      authMethod={app.dialog.authMethod}
+      keyPath={app.dialog.keyPath}
+      rememberPassword={app.dialog.rememberPassword}
+      confirmLabel={app.dialog.confirmLabel}
     />
   {:else if app.dialog.type === "conflict"}
     <ConflictDialog

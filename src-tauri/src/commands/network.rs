@@ -43,6 +43,20 @@ pub fn save_network_location(
         .username
         .map(|u| u.trim().to_string())
         .filter(|u| !u.is_empty());
+    let auth_method = input
+        .auth_method
+        .as_deref()
+        .map(|m| m.trim().to_lowercase())
+        .filter(|m| m == "password" || m == "key");
+    let key_path = input
+        .key_path
+        .map(|p| p.trim().to_string())
+        .filter(|p| !p.is_empty());
+    let remember_password = if kind == "sftp" {
+        input.remember_password.filter(|v| *v)
+    } else {
+        None
+    };
 
     let mut list: Vec<NetworkLocation> = read_json(&app, NETWORK_FILE);
     let old_location = input
@@ -56,6 +70,9 @@ pub fn save_network_location(
             existing.kind = kind;
             existing.address = address;
             existing.username = username;
+            existing.auth_method = auth_method;
+            existing.key_path = key_path;
+            existing.remember_password = remember_password;
             existing.clone()
         } else {
             let mut id = id;
@@ -68,6 +85,9 @@ pub fn save_network_location(
                 kind,
                 address,
                 username,
+                auth_method,
+                key_path,
+                remember_password,
             };
             list.push(loc.clone());
             loc
@@ -83,6 +103,9 @@ pub fn save_network_location(
             kind,
             address,
             username,
+            auth_method,
+            key_path,
+            remember_password,
         };
         list.push(loc.clone());
         loc

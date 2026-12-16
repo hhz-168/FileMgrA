@@ -23,6 +23,93 @@ struct SftpTarget {
     port: u16,
     username: String,
     password: Option<String>,
+    /// password / key / None（舊版相容：密碼優先，失敗再試金鑰）
+    auth_method: Option<String>,
+    /// 自訂 SSH 私鑰路徑（留空自動搜尋 ~/.ssh）
+    key_path: Option<String>,
+}
+
+const KEYRING_SERVICE: &str = "com.filemgra.sftp";
+
+fn normalize_credential_key(authority: &str) -> AppResult<String> {
+    let trimmed = authority.trim().trim_matches('/').to_lowercase();
+    if trimmed.is_empty() {
+        return Err(AppError::new("INVALID_INPUT", "SFTP authority is empty"));
+    }
+    // 移除預設埠 22，與前端快取鍵及後端 authority() 保持一致
+    let normalized = if let Some(rest) = trimmed.strip_suffix(":22") {
+        rest.to_string()
+    } else {
+        trimmed
+    };
+    Ok(normalized)
+}
+
+fn keyring_entry(authority: &str) -> AppResult<keyring::Entry> {
+    let key = normalize_credential_key(authority)?;
+    keyring::Entry::new(KEYRING_SERVICE, &key).map_err(|err| {
+        AppError::new(
+            "KEYRING_FAILED",
+            format!("無法存取系統憑證管理員：{err}"),
+        )
+    })
+}
+
+/// 憑證管理員操作可能阻塞（尤其在 Linux 的 Secret Service/DBus 下），
+/// 統一放到 blocking 執行緒池避免卡住 Tauri 主執行緒。
+async fn run_keyring_task<T, F>(task: F) -> AppResult<T>
+where
+    T: Send + 'static,
+    F: FnOnce() -> AppResult<T> + Send + 'static,
+{
+    tauri::async_runtime::spawn_blocking(task)
+        .await
+        .map_err(|err| AppError::new("TASK_ERROR", err.to_string()))?
+}
+
+#[tauri::command]
+pub async fn sftp_save_password(authority: String, password: String) -> AppResult<()> {
+    run_keyring_task(move || {
+        let entry = keyring_entry(&authority)?;
+        entry.set_password(&password).map_err(|err| {
+            AppError::new(
+                "KEYRING_FAILED",
+                format!("無法將密碼存入系統憑證管理員：{err}"),
+            )
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn sftp_load_password(authority: String) -> AppResult<Option<String>> {
+    run_keyring_task(move || {
+        let entry = keyring_entry(&authority)?;
+        match entry.get_password() {
+            Ok(password) => Ok(Some(password)),
+            Err(keyring::Error::NoEntry) => Ok(None),
+            Err(err) => Err(AppError::new(
+                "KEYRING_FAILED",
+                format!("無法從系統憑證管理員讀取密碼：{err}"),
+            )),
+        }
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn sftp_delete_password(authority: String) -> AppResult<()> {
+    run_keyring_task(move || {
+        let entry = keyring_entry(&authority)?;
+        match entry.delete_credential() {
+            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Err(err) => Err(AppError::new(
+                "KEYRING_FAILED",
+                format!("無法從系統憑證管理員刪除密碼：{err}"),
+            )),
+        }
+    })
+    .await
 }
 
 struct SftpConn {
@@ -755,6 +842,49 @@ fn home_dir() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
+fn expand_key_path(raw: &str) -> PathBuf {
+    let trimmed = raw.trim().trim_matches('"');
+    if let Some(rest) = trimmed.strip_prefix("~/").or_else(|| trimmed.strip_prefix("~\\")) {
+        if let Some(home) = home_dir() {
+            return home.join(rest);
+        }
+    }
+    if trimmed == "~"
+        && let Some(home) = home_dir()
+    {
+        return home;
+    }
+    PathBuf::from(trimmed)
+}
+
+fn candidate_keys(target: &SftpTarget) -> Vec<PathBuf> {
+    if let Some(custom) = target.key_path.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
+        let path = expand_key_path(custom);
+        if path.is_file() {
+            return vec![path];
+        }
+        return Vec::new();
+    }
+    let mut keys: Vec<PathBuf> = Vec::new();
+    if let Some(home) = home_dir() {
+        let ssh = home.join(".ssh");
+        // 優先使用使用者明確指定於 ~/.ssh/config 的金鑰與常見預設金鑰
+        for name in [
+            "id_ed25519",
+            "id_ecdsa",
+            "id_rsa",
+            "id_ed25519_dsm",
+            "id_rsa_dsm",
+        ] {
+            let candidate = ssh.join(name);
+            if candidate.is_file() {
+                keys.push(candidate);
+            }
+        }
+    }
+    keys
+}
+
 async fn connect(target: &SftpTarget) -> AppResult<SftpConn> {
     let config = Arc::new(russh::client::Config {
         nodelay: true,
@@ -779,43 +909,55 @@ async fn connect(target: &SftpTarget) -> AppResult<SftpConn> {
         return Err(AppError::new("INVALID_INPUT", "SFTP 需要使用者名稱"));
     }
     let username = target.username.clone();
+    let method = target
+        .auth_method
+        .as_deref()
+        .map(|m| m.trim().to_ascii_lowercase());
+    let key_only = method.as_deref() == Some("key");
+    let password_only = method.as_deref() == Some("password");
     let mut authed = false;
     let mut password_failed = false;
 
-    if let Some(password) = target.password.as_deref().filter(|p| !p.is_empty()) {
-        match handle.authenticate_password(&username, password).await {
-            Ok(result) if result.success() => authed = true,
-            Ok(_) => password_failed = true,
-            Err(_) => password_failed = true,
+    if !key_only {
+        if let Some(password) = target.password.as_deref().filter(|p| !p.is_empty()) {
+            match handle.authenticate_password(&username, password).await {
+                Ok(result) if result.success() => authed = true,
+                Ok(_) => password_failed = true,
+                Err(_) => password_failed = true,
+            }
+        } else if password_only {
+            return Err(AppError::new("AUTH_REQUIRED", "請輸入 SFTP 密碼"));
+        }
+        if password_only && !authed {
+            return Err(AppError::new("AUTH_FAILED", "SFTP 使用者名稱或密碼錯誤"));
         }
     }
 
-    if !authed {
+    if !authed && !password_only {
         let rsa_hash = handle
             .best_supported_rsa_hash()
             .await
             .ok()
             .flatten()
             .flatten();
-        let mut keys: Vec<PathBuf> = Vec::new();
-        if let Some(home) = home_dir() {
-            let ssh = home.join(".ssh");
-            // 優先使用使用者明確指定於 ~/.ssh/config 的金鑰與常見預設金鑰
-            for name in [
-                "id_ed25519",
-                "id_ecdsa",
-                "id_rsa",
-                "id_ed25519_dsm",
-                "id_rsa_dsm",
-            ] {
-                let candidate = ssh.join(name);
-                if candidate.is_file() {
-                    keys.push(candidate);
-                }
-            }
+        let keys = candidate_keys(target);
+        let mut key_load_failed = false;
+        if key_only && keys.is_empty() {
+            let message = if target
+                .key_path
+                .as_deref()
+                .map(str::trim)
+                .is_some_and(|p| !p.is_empty())
+            {
+                "找不到指定的 SSH 私鑰檔案，請確認路徑是否正確"
+            } else {
+                "找不到可用的 SSH 私鑰（~/.ssh 中沒有常見金鑰），請改用密碼或指定金鑰路徑"
+            };
+            return Err(AppError::new("AUTH_REQUIRED", message));
         }
         for key_path in keys {
             let Ok(key) = load_secret_key(&key_path, None) else {
+                key_load_failed = true;
                 continue;
             };
             let key = PrivateKeyWithHashAlg::new(Arc::new(key), rsa_hash);
@@ -826,6 +968,14 @@ async fn connect(target: &SftpTarget) -> AppResult<SftpConn> {
                 }
                 _ => {}
             }
+        }
+        if key_only && !authed {
+            let message = if key_load_failed {
+                "無法讀取 SSH 私鑰（可能受密碼保護或格式不支援），請改用密碼或更換金鑰"
+            } else {
+                "SSH 金鑰驗證失敗，請確認伺服器是否已加入對應的公鑰"
+            };
+            return Err(AppError::new("AUTH_FAILED", message));
         }
     }
 
@@ -898,6 +1048,8 @@ async fn conn_for(key: &str) -> AppResult<SharedConn> {
                 port: parts.port,
                 username: parts.username,
                 password: None,
+                auth_method: None,
+                key_path: None,
             };
             targets()
                 .lock()
@@ -931,15 +1083,34 @@ pub fn register_location(location: &NetworkLocation) {
     };
     let mut guard = targets().lock().unwrap();
     let existing_password = guard.get(&key).and_then(|t| t.password.clone());
+    let auth_method = normalize_auth_method(location.auth_method.as_deref());
+    let key_path = location
+        .key_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .map(str::to_string);
     guard.insert(
         key,
         SftpTarget {
             host: parts.host,
             port: parts.port,
             username: parts.username,
-            password: existing_password,
+            password: if auth_method.as_deref() == Some("key") {
+                None
+            } else {
+                existing_password
+            },
+            auth_method,
+            key_path,
         },
     );
+}
+
+fn normalize_auth_method(value: Option<&str>) -> Option<String> {
+    value
+        .map(|m| m.trim().to_lowercase())
+        .filter(|m| m == "password" || m == "key")
 }
 
 pub fn unregister_location(location: &NetworkLocation) {
@@ -961,14 +1132,25 @@ pub async fn mount(location: &NetworkLocation, password: Option<String>) -> AppR
         .unwrap()
         .get(&key)
         .and_then(|t| t.password.clone());
-    let password = password
+    let auth_method = normalize_auth_method(location.auth_method.as_deref());
+    let key_path = location
+        .key_path
+        .as_deref()
+        .map(str::trim)
         .filter(|p| !p.is_empty())
-        .or(existing_password);
+        .map(str::to_string);
+    let password = if auth_method.as_deref() == Some("key") {
+        None
+    } else {
+        password.filter(|p| !p.is_empty()).or(existing_password)
+    };
     let target = SftpTarget {
         host: parts.host.clone(),
         port: parts.port,
         username: parts.username.clone(),
         password,
+        auth_method,
+        key_path,
     };
     targets().lock().unwrap().insert(key.clone(), target.clone());
 

@@ -198,11 +198,20 @@ pub struct LauncherInput {
 pub struct NetworkLocation {
     pub id: String,
     pub name: String,
-    /// smb / webdav
+    /// smb / webdav / sftp
     pub kind: String,
     pub address: String,
     #[serde(default)]
     pub username: Option<String>,
+    /// SFTP 驗證方式：password / key（舊資料為 None 時沿用密碼優先）
+    #[serde(default)]
+    pub auth_method: Option<String>,
+    /// SFTP 自訂 SSH 私鑰路徑（留空時自動搜尋 ~/.ssh）
+    #[serde(default)]
+    pub key_path: Option<String>,
+    /// 是否將 SFTP 密碼儲存於作業系統憑證管理員
+    #[serde(default)]
+    pub remember_password: Option<bool>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -214,6 +223,12 @@ pub struct NetworkLocationInput {
     pub address: String,
     #[serde(default)]
     pub username: Option<String>,
+    #[serde(default)]
+    pub auth_method: Option<String>,
+    #[serde(default)]
+    pub key_path: Option<String>,
+    #[serde(default)]
+    pub remember_password: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize)]
