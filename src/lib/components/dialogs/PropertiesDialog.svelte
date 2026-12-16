@@ -2,7 +2,7 @@
   import { t } from "svelte-i18n";
   import { api, toAppError } from "$lib/api";
   import { translateError } from "$lib/i18n";
-  import { app } from "$lib/state/app.svelte";
+  import { app, supportsPosixPermissions } from "$lib/state/app.svelte";
   import type { AppError, DirStats, FileInfo } from "$lib/types";
   import { formatDate, formatSize } from "$lib/utils";
   import Modal from "../Modal.svelte";
@@ -43,6 +43,8 @@
         loading = false;
       });
   });
+
+  const currentPath = $derived(info?.path ?? "");
 
   const typeText = $derived.by(() => {
     if (!info) return "";
@@ -107,7 +109,18 @@
       <dd>{info.isHidden ? $t("dialog.valueYes") : $t("dialog.valueNo")}</dd>
       {#if info.mode}
         <dt>{$t("dialog.propPermissions")}</dt>
-        <dd>{info.mode}</dd>
+        <dd class="perm-value">
+          <span class="perm-mode">{info.mode}</span>
+          {#if supportsPosixPermissions(info.path)}
+            <button
+              type="button"
+              class="link-btn"
+              onclick={() => app.openPermissions([currentPath])}
+            >
+              {$t("dialog.permissionEdit")}
+            </button>
+          {/if}
+        </dd>
       {/if}
       {#if info.isSymlink}
         <dt>{$t("list.symlink")}</dt>
@@ -133,5 +146,31 @@
 
   .error-text {
     color: var(--danger);
+  }
+
+  .perm-value {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+
+  .perm-mode {
+    font-family: var(--font-mono);
+    font-size: 12px;
+  }
+
+  .link-btn {
+    padding: 0;
+    border: none;
+    background: none;
+    color: var(--accent);
+    font-size: 12px;
+    cursor: pointer;
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+
+  .link-btn:hover {
+    color: var(--accent-hover);
   }
 </style>

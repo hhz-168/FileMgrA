@@ -37,6 +37,8 @@ export const api = {
   rename: (path: string, newName: string) => invoke<string>("rename", { path, newName }),
   deleteToTrash: (paths: string[]) => invoke<OpResult>("delete_to_trash", { paths }),
   deletePermanent: (paths: string[]) => invoke<OpResult>("delete_permanent", { paths }),
+  setFilePermissions: (paths: string[], mode: number) =>
+    invoke<OpResult>("set_file_permissions", { paths, mode }),
   checkConflicts: (sources: string[], destDir: string) =>
     invoke<ConflictInfo[]>("check_conflicts", { sources, destDir }),
   copyFiles: (opId: string, sources: string[], destDir: string, policy: string) =>

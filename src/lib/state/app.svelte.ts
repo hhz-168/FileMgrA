@@ -173,6 +173,13 @@ function isWindows(): boolean {
   return /Win/i.test(navigator.platform || "") || /Windows/i.test(navigator.userAgent || "");
 }
 
+/// 是否支援 POSIX 權限變更：SFTP／SCP 一律支援（含 Windows 連遠端），
+/// 本機則僅限 Linux／macOS 等 Unix 平台。
+export function supportsPosixPermissions(path: string): boolean {
+  if (/^sftp:\/\//i.test(path.trim())) return true;
+  return !isWindows();
+}
+
 export function modKeyLabel(): string {
   return isMac() ? "⌘" : "Ctrl+";
 }
@@ -2551,6 +2558,16 @@ class AppState {
         action: () => void this.renameEntry(tab, primary),
       });
     }
+    if (
+      selectedPaths.length > 0 &&
+      selectedPaths.every((path) => supportsPosixPermissions(path))
+    ) {
+      items.push({
+        label: t("context.changePermissions"),
+        icon: "lock",
+        action: () => this.openPermissions([...selectedPaths]),
+      });
+    }
     items.push({ type: "separator" });
     items.push({
       label: t("context.delete"),
@@ -2748,6 +2765,10 @@ class AppState {
 
   openProperties(path: string) {
     this.dialog = { type: "properties", path };
+  }
+
+  openPermissions(paths: string[]) {
+    this.dialog = { type: "permissions", paths };
   }
 
   // ---------- 提示訊息 ----------

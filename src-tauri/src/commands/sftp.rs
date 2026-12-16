@@ -464,7 +464,7 @@ fn shell_error(stderr: &[u8], status: Option<u32>) -> AppError {
         || lower.contains("cannot access")
     {
         "NOT_FOUND"
-    } else if lower.contains("permission denied") {
+    } else if lower.contains("permission denied") || lower.contains("operation not permitted") {
         "PERMISSION_DENIED"
     } else if lower.contains("file exists") {
         "ALREADY_EXISTS"
@@ -1422,6 +1422,41 @@ pub async fn rename(path: &str, new_name: &str) -> AppResult<String> {
             .await
             .map_err(map_sftp_error)?;
         Ok(pseudo_path(&parsed.authority, &dest_remote))
+    }
+    .await;
+    drop(guard);
+    if let Err(err) = &result {
+        invalidate_if_network(&parsed.key, err).await;
+    }
+    result
+}
+
+pub async fn set_permissions(path: &str, mode: u32) -> AppResult<()> {
+    let parsed = parse_path(path)?;
+    let conn = conn_for(&parsed.key).await?;
+    let guard = conn.lock().await;
+    let result: AppResult<()> = async {
+        if guard.is_scp() {
+            let out = guard
+                .shell_exec(&format!(
+                    "chmod {:03o} -- {}",
+                    mode & 0o777,
+                    sh_quote(&parsed.remote)
+                ))
+                .await?;
+            out.into_ok()?;
+            return Ok(());
+        }
+        let attrs = FileAttributes {
+            permissions: Some(mode & 0o777),
+            ..Default::default()
+        };
+        guard
+            .sftp_ref()
+            .set_metadata(&parsed.remote, attrs)
+            .await
+            .map_err(map_sftp_error)?;
+        Ok(())
     }
     .await;
     drop(guard);

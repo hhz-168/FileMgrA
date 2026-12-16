@@ -191,6 +191,70 @@ fn remove_any(path: &Path) -> AppResult<()> {
     }
 }
 
+fn set_local_permissions(path: &str, mode: u32) -> AppResult<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let p = PathBuf::from(path);
+        // 使用 fs::set_permissions（chmod），對符號連結會作用在目標上，與 SFTP 行為一致
+        let perms = <fs::Permissions as PermissionsExt>::from_mode(mode & 0o777);
+        fs::set_permissions(&p, perms).map_err(|err| AppError::from_io(&err, Some(&p)))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (path, mode);
+        Err(AppError::new(
+            "PERMISSIONS_UNSUPPORTED",
+            "此平台不支援 POSIX 權限",
+        ))
+    }
+}
+
+/// 變更本機（Linux／macOS）或 SFTP／SCP 檔案的 POSIX 權限（僅支援 000–777）。
+#[tauri::command]
+pub async fn set_file_permissions(paths: Vec<String>, mode: u32) -> AppResult<OpResult> {
+    if mode > 0o777 {
+        return Err(AppError::new("INVALID_INPUT", "mode must be between 000 and 777"));
+    }
+    let mut result = OpResult::default();
+    let mut local_paths = Vec::new();
+    for path in paths {
+        if crate::commands::sftp::is_sftp_path(&path) {
+            match crate::commands::sftp::set_permissions(&path, mode).await {
+                Ok(()) => result.succeeded.push(path),
+                Err(err) => result.failed.push(Failure {
+                    path,
+                    code: err.code,
+                    message: err.message,
+                }),
+            }
+        } else {
+            local_paths.push(path);
+        }
+    }
+    if !local_paths.is_empty() {
+        let local_result = tauri::async_runtime::spawn_blocking(move || {
+            let mut result = OpResult::default();
+            for path in local_paths {
+                match set_local_permissions(&path, mode) {
+                    Ok(()) => result.succeeded.push(path),
+                    Err(err) => result.failed.push(Failure {
+                        path,
+                        code: err.code,
+                        message: err.message,
+                    }),
+                }
+            }
+            result
+        })
+        .await
+        .map_err(|err| AppError::new("TASK_ERROR", err.to_string()))?;
+        result.succeeded.extend(local_result.succeeded);
+        result.failed.extend(local_result.failed);
+    }
+    Ok(result)
+}
+
 #[tauri::command]
 pub async fn delete_to_trash(paths: Vec<String>) -> AppResult<OpResult> {
     if paths.iter().any(|p| crate::commands::sftp::is_sftp_path(p)) {

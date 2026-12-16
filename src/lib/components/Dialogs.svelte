@@ -5,6 +5,7 @@
   import ConflictDialog from "./dialogs/ConflictDialog.svelte";
   import LaunchersDialog from "./dialogs/LaunchersDialog.svelte";
   import NetworkDialog from "./dialogs/NetworkDialog.svelte";
+  import PermissionsDialog from "./dialogs/PermissionsDialog.svelte";
   import PreviewDialog from "./dialogs/PreviewDialog.svelte";
   import PromptDialog from "./dialogs/PromptDialog.svelte";
   import PropertiesDialog from "./dialogs/PropertiesDialog.svelte";
@@ -48,6 +49,8 @@
     />
   {:else if app.dialog.type === "properties"}
     <PropertiesDialog path={app.dialog.path} />
+  {:else if app.dialog.type === "permissions"}
+    <PermissionsDialog paths={app.dialog.paths} />
   {:else if app.dialog.type === "launchers"}
     <LaunchersDialog />
   {:else if app.dialog.type === "network"}

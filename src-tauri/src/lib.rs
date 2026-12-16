@@ -38,6 +38,7 @@ pub fn run() {
             commands::fs::copy_files,
             commands::fs::move_files,
             commands::fs::cancel_operation,
+            commands::fs::set_file_permissions,
             commands::search::search_files,
             commands::search::cancel_search,
             commands::launchers::list_launchers,

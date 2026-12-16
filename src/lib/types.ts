@@ -335,6 +335,7 @@ export type DialogState =
       confirmLabel?: string;
     }
   | { type: "properties"; path: string }
+  | { type: "permissions"; paths: string[] }
   | { type: "launchers" }
   | { type: "network"; editing: NetworkLocation | null }
   | { type: "preview"; path: string; name: string }
