@@ -308,6 +308,10 @@ export type DialogState =
       confirmLabel?: string;
       password?: boolean;
       allowEmpty?: boolean;
+      showUsername?: boolean;
+      usernameInitial?: string;
+      usernameLabel?: string;
+      usernamePlaceholder?: string;
     }
   | { type: "properties"; path: string }
   | { type: "launchers" }
