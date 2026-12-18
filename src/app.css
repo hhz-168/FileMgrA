@@ -341,6 +341,19 @@ a {
   background: var(--accent-soft);
   color: var(--accent);
 }
+.icon-btn.tiny {
+  width: 24px;
+  height: 24px;
+  border-radius: 5px;
+}
+
+/* 拖曳調整預覽視窗大小時，避免游標經過 iframe 文件內容而中斷 */
+body.resizing-preview {
+  user-select: none;
+}
+body.resizing-preview iframe {
+  pointer-events: none;
+}
 
 .text-input {
   height: 32px;

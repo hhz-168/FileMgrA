@@ -6,6 +6,8 @@
   import { app } from "$lib/state/app.svelte";
   import type { AppError, PreviewData } from "$lib/types";
   import { formatSize, isPreviewableEntry } from "$lib/utils";
+  import { docKindForExt, docLoadGate, isDocKind } from "$lib/preview/fileBytes";
+  import DocumentPreview from "./DocumentPreview.svelte";
   import Icon from "./Icon.svelte";
 
   const previewEntry = $derived.by(() => {
@@ -23,8 +25,30 @@
   const previewName = $derived(previewEntry?.name ?? "");
   const previewPaneId = $derived(activePaneId);
 
+  // SFTP 遠端可能很慢、本機大型 Office 檔解析較重：先顯示按鈕，按下才載入
+  const clickReason = $derived.by((): "remote" | "large" | null => {
+    const entry = previewEntry;
+    if (!entry) return null;
+    const kind = docKindForExt(entry.extension);
+    if (kind) return docLoadGate(entry.path, kind, entry.size);
+    if (/^sftp:\/\//i.test(entry.path)) return "remote";
+    return null;
+  });
+  // 已由使用者確認載入過的路徑（響應式，切換檔案不會誤放行其他遠端檔案）
+  const armedPaths = $state(new Set<string>());
   const previewCache = new Map<string, PreviewData>();
   const PREVIEW_CACHE_MAX = 24;
+  // 快取只在切換檔案時查一次（Map 本身不是響應式）；文件類只快取中繼資料
+  const waitingForClick = $derived(
+    clickReason !== null &&
+      previewPath !== null &&
+      !armedPaths.has(previewPath) &&
+      !previewCache.has(previewPath)
+  );
+
+  function armPreview(path: string | null) {
+    if (path !== null) armedPaths.add(path);
+  }
 
   function cachePreview(key: string, value: PreviewData) {
     if (previewCache.has(key)) previewCache.delete(key);
@@ -41,9 +65,21 @@
   let leftOffset = $state(16);
   let resizeTick = $state(0);
   let data = $state<PreviewData | null>(null);
+  let dataPath = $state<string | null>(null);
   let error = $state<AppError | null>(null);
-  let loading = $state(false);
+  let errorPath = $state<string | null>(null);
+  let spinnerVisible = $state(false);
   let loadSeq = 0;
+
+  // 只採信目前路徑的結果；切換檔案時同步查快取，避免在 effect 執行前先閃一下載入中
+  const currentData = $derived.by(() => {
+    const path = previewPath;
+    if (!path) return null;
+    if (data && dataPath === path) return data;
+    if (waitingForClick) return null;
+    return previewCache.get(path) ?? null;
+  });
+  const currentError = $derived(error && errorPath === previewPath ? error : null);
 
   const visible = $derived(
     previewPath !== null && previewPath !== dismissedPath && !app.dragActive
@@ -79,22 +115,26 @@
 
   $effect(() => {
     const path = previewPath;
+    const waiting = waitingForClick;
     const mySeq = ++loadSeq;
     data = null;
+    dataPath = null;
     error = null;
-    if (!path) {
-      loading = false;
-      return;
-    }
+    errorPath = null;
+    spinnerVisible = false;
+    if (!path || waiting) return;
     const cached = previewCache.get(path);
     if (cached) {
       previewCache.delete(path);
       previewCache.set(path, cached);
       data = cached;
-      loading = false;
+      dataPath = path;
       return;
     }
-    loading = true;
+    // 本機檔案的 readPreview 很快，延遲顯示 spinner 可避免切換選取時閃一下
+    const spinnerTimer = setTimeout(() => {
+      if (mySeq === loadSeq) spinnerVisible = true;
+    }, 140);
     const timer = setTimeout(() => {
       api
         .readPreview(path, 900)
@@ -102,20 +142,76 @@
           if (mySeq !== loadSeq) return;
           cachePreview(path, result);
           data = result;
-          loading = false;
+          dataPath = path;
+          spinnerVisible = false;
         })
         .catch((err) => {
           if (mySeq !== loadSeq) return;
           error = toAppError(err);
-          loading = false;
+          errorPath = path;
+          spinnerVisible = false;
         });
     }, 60);
-    return () => clearTimeout(timer);
+    return () => {
+      clearTimeout(timer);
+      clearTimeout(spinnerTimer);
+    };
   });
 
   function close() {
     if (previewPath !== null) dismissedPath = previewPath;
   }
+
+  let panelEl = $state<HTMLElement | null>(null);
+
+  function startPanelResize(event: PointerEvent, resizeX: boolean, resizeY: boolean) {
+    if (event.button !== 0 || !panelEl) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const handle = event.currentTarget as HTMLElement;
+    handle.setPointerCapture(event.pointerId);
+    const rect = panelEl.getBoundingClientRect();
+    const parentRect = (panelEl.offsetParent as HTMLElement | null)?.getBoundingClientRect();
+    const maxWidth = Math.max(260, (parentRect?.width ?? window.innerWidth) - 32);
+    const maxHeight = Math.max(200, (parentRect?.height ?? window.innerHeight) - 32);
+    const startX = event.clientX;
+    const startY = event.clientY;
+    // 面板靠右時拖的是左緣，往左拉才是變寬
+    const direction = side === "right" ? -1 : 1;
+    const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(max, value));
+
+    const onMove = (ev: PointerEvent) => {
+      app.setPreviewPanelSize({
+        width: resizeX
+          ? clamp(rect.width + direction * (ev.clientX - startX), 260, maxWidth)
+          : app.previewPanelSize.width,
+        height: resizeY
+          ? clamp(rect.height + (ev.clientY - startY), 200, maxHeight)
+          : app.previewPanelSize.height,
+      });
+    };
+    const onUp = () => {
+      handle.removeEventListener("pointermove", onMove);
+      handle.removeEventListener("pointerup", onUp);
+      handle.removeEventListener("pointercancel", onUp);
+      handle.removeEventListener("lostpointercapture", onUp);
+      document.body.classList.remove("resizing-preview");
+    };
+    document.body.classList.add("resizing-preview");
+    handle.addEventListener("pointermove", onMove);
+    handle.addEventListener("pointerup", onUp);
+    handle.addEventListener("pointercancel", onUp);
+    handle.addEventListener("lostpointercapture", onUp);
+  }
+
+  const panelStyle = $derived.by(() => {
+    const parts = [`width: ${app.previewPanelSize.width}px`];
+    if (app.previewPanelSize.height !== null) {
+      parts.push(`height: ${app.previewPanelSize.height}px`, "bottom: auto");
+    }
+    if (side === "left") parts.push(`left: ${leftOffset}px`);
+    return parts.join("; ");
+  });
 
   function handleKeydown(event: KeyboardEvent) {
     if (event.key !== "Escape") return;
@@ -143,9 +239,34 @@
     class="preview-panel"
     class:left={side === "left"}
     class:right={side === "right"}
-    style={side === "left" ? `left: ${leftOffset}px` : undefined}
+    style={panelStyle}
+    bind:this={panelEl}
     aria-label={$t("dialog.previewTitle")}
   >
+    <div
+      class="panel-resize edge-x"
+      class:at-left={side === "right"}
+      class:at-right={side === "left"}
+      role="separator"
+      aria-orientation="vertical"
+      onpointerdown={(event) => startPanelResize(event, true, false)}
+      ondblclick={() => app.resetPreviewPanelSize()}
+    ></div>
+    <div
+      class="panel-resize edge-y"
+      role="separator"
+      aria-orientation="horizontal"
+      onpointerdown={(event) => startPanelResize(event, false, true)}
+      ondblclick={() => app.resetPreviewPanelSize()}
+    ></div>
+    <div
+      class="panel-resize corner"
+      class:at-left={side === "right"}
+      class:at-right={side === "left"}
+      role="presentation"
+      onpointerdown={(event) => startPanelResize(event, true, true)}
+      ondblclick={() => app.resetPreviewPanelSize()}
+    ></div>
     <header class="preview-head">
       <span class="preview-icon"><Icon name="eye" size={14} /></span>
       <span class="preview-title" title={previewPath}>{previewName}</span>
@@ -164,33 +285,53 @@
       </button>
     </header>
     <div class="preview-body">
-      {#if loading}
+      {#if waitingForClick && previewEntry}
+        <div class="preview-state column">
+          <span>
+            {clickReason === "remote" ? $t("dialog.previewRemoteHint") : $t("dialog.previewLargeHint")}
+          </span>
+          <span class="preview-size">{formatSize(previewEntry.size)}</span>
+          <button type="button" class="btn primary" onclick={() => armPreview(previewPath)}>
+            <Icon name="eye" size={13} />
+            {$t("dialog.previewLoadButton")}
+          </button>
+        </div>
+      {:else if currentError}
+        <div class="preview-state error">
+          {translateError(currentError, $t)}
+        </div>
+      {:else if currentData?.kind === "image"}
+        <div class="preview-image-wrap">
+          <img src={currentData.dataUrl} alt={previewName} draggable="false" />
+        </div>
+      {:else if currentData?.kind === "text"}
+        <pre class="preview-text">{currentData.content}</pre>
+      {:else if currentData && isDocKind(currentData.kind)}
+        <DocumentPreview kind={currentData.kind} path={previewPath} size={currentData.size} />
+      {:else if currentData}
+        <div class="preview-state">{$t("dialog.previewUnsupported")}</div>
+      {:else if spinnerVisible}
         <div class="preview-state">
           <span class="spinner"></span>
           <span>{$t("dialog.previewLoading")}</span>
         </div>
-      {:else if error}
-        <div class="preview-state error">
-          {translateError(error, $t)}
-        </div>
-      {:else if data?.kind === "image"}
-        <div class="preview-image-wrap">
-          <img src={data.dataUrl} alt={previewName} draggable="false" />
-        </div>
-      {:else if data?.kind === "text"}
-        <pre class="preview-text">{data.content}</pre>
       {:else}
-        <div class="preview-state">{$t("dialog.previewUnsupported")}</div>
+        <div class="preview-state"></div>
       {/if}
     </div>
-    {#if data && (data.kind === "image" || data.kind === "text")}
-      <footer class="preview-foot">
-        {formatSize(data.size)}
-        {#if data.truncated}
+    <!-- 固定保留頁腳高度，避免切換檔案時內容區高度跳動造成預覽閃爍 -->
+    <footer
+      class="preview-foot"
+      class:placeholder={!currentData || currentData.kind === "none"}
+      aria-hidden={!currentData || currentData.kind === "none"}
+    >
+      {#if currentData && currentData.kind !== "none"}
+        {formatSize(currentData.size)}
+        {#if currentData.truncated}
           <span>· {$t("dialog.previewTruncated")}</span>
         {/if}
-      </footer>
-    {/if}
+      {/if}
+    </footer>
   </aside>
 {/if}
 
@@ -199,7 +340,9 @@
     position: absolute;
     top: 16px;
     bottom: 16px;
-    width: min(380px, 46%);
+    width: 380px;
+    max-width: calc(100% - 32px);
+    max-height: calc(100% - 32px);
     z-index: 45;
     display: flex;
     flex-direction: column;
@@ -216,6 +359,55 @@
 
   .preview-panel.right {
     right: 16px;
+  }
+
+  .panel-resize {
+    position: absolute;
+    z-index: 5;
+    touch-action: none;
+  }
+
+  .panel-resize.edge-x {
+    top: 0;
+    bottom: 0;
+    width: 6px;
+    cursor: ew-resize;
+  }
+
+  .panel-resize.edge-y {
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: 6px;
+    cursor: ns-resize;
+  }
+
+  .panel-resize.corner {
+    bottom: 0;
+    width: 14px;
+    height: 14px;
+    z-index: 6;
+  }
+
+  .panel-resize.at-left {
+    left: 0;
+  }
+
+  .panel-resize.at-right {
+    right: 0;
+  }
+
+  .panel-resize.corner.at-left {
+    cursor: nesw-resize;
+  }
+
+  .panel-resize.corner.at-right {
+    cursor: nwse-resize;
+  }
+
+  .panel-resize:hover,
+  :global(body.resizing-preview) .panel-resize:active {
+    background: color-mix(in srgb, var(--accent) 35%, transparent);
   }
 
   .preview-head {
@@ -272,6 +464,15 @@
     color: var(--danger);
   }
 
+  .preview-state.column {
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .preview-size {
+    font-size: 11.5px;
+  }
+
   .preview-image-wrap {
     flex: 1;
     min-height: 0;
@@ -319,5 +520,9 @@
     color: var(--text-faint);
     font-size: 11px;
     flex: none;
+  }
+
+  .preview-foot.placeholder {
+    visibility: hidden;
   }
 </style>

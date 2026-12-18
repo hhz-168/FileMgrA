@@ -1823,6 +1823,75 @@ pub async fn read_file_bytes(path: &str, max: u64) -> AppResult<Vec<u8>> {
     result
 }
 
+/// 讀取遠端檔案的一段位元組（每次呼叫只短暫持有連線鎖，讓主視窗的其他操作可以穿插）
+pub async fn read_file_range(path: &str, offset: u64, len: u64) -> AppResult<Vec<u8>> {
+    use tokio::io::AsyncSeekExt;
+    let parsed = parse_path(path)?;
+    let conn = conn_for(&parsed.key).await?;
+    let guard = conn.lock().await;
+    let result: AppResult<Vec<u8>> = async {
+        if guard.is_scp() {
+            // 注意：SCP/Shell 模式沒有可 seek 的隨機讀取，tail 每次都得從檔頭串流到 offset；
+            // 大檔 PDF 的分段預覽在遠端仍可能較慢，之後可考慮改為整檔快取或停用範圍讀取
+            let out = guard
+                .shell_exec(&format!(
+                    "tail -c +{} -- {} | head -c {}",
+                    offset.saturating_add(1),
+                    sh_quote(&parsed.remote),
+                    len
+                ))
+                .await?;
+            let mut bytes = out.stdout;
+            if bytes.is_empty() && !out.stderr.is_empty() {
+                // 管線的結束碼取自 head，tail 的權限/讀取錯誤只會留在 stderr
+                return Err(shell_error(&out.stderr, out.status));
+            }
+            if bytes.len() as u64 > len {
+                bytes.truncate(len as usize);
+            }
+            // 管線的結束碼取自 head，tail 找不到檔案時仍會回傳空內容，需另外確認
+            if bytes.is_empty()
+                && guard.shell_kind(&parsed.remote).await? == ShellKind::Missing
+            {
+                return Err(AppError::new(
+                    "NOT_FOUND",
+                    format!("遠端路徑不存在：{}", parsed.remote),
+                ));
+            }
+            return Ok(bytes);
+        }
+        let mut file = guard
+            .sftp_ref()
+            .open_with_flags(&parsed.remote, OpenFlags::READ)
+            .await
+            .map_err(map_sftp_error)?;
+        file.seek(std::io::SeekFrom::Start(offset))
+            .await
+            .map_err(map_io_error)?;
+        let mut out: Vec<u8> = Vec::with_capacity(len as usize);
+        let mut chunk = vec![0u8; 64 * 1024];
+        while (out.len() as u64) < len {
+            let want = (len - out.len() as u64).min(chunk.len() as u64) as usize;
+            let n = file
+                .read(&mut chunk[..want])
+                .await
+                .map_err(map_io_error)?;
+            if n == 0 {
+                break;
+            }
+            out.extend_from_slice(&chunk[..n]);
+        }
+        let _ = file.shutdown().await;
+        Ok(out)
+    }
+    .await;
+    drop(guard);
+    if let Err(err) = &result {
+        invalidate_if_network(&parsed.key, err).await;
+    }
+    result
+}
+
 pub async fn remote_size(path: &str) -> AppResult<u64> {
     let parsed = parse_path(path)?;
     let conn = conn_for(&parsed.key).await?;

@@ -58,6 +58,7 @@ pub fn run() {
             commands::sftp::sftp_load_password,
             commands::sftp::sftp_delete_password,
             commands::preview::read_preview,
+            commands::preview::read_file_range,
             commands::preview::get_thumbnail,
             commands::watcher::watch_dir,
             commands::watcher::unwatch_dir,

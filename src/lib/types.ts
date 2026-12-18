@@ -114,7 +114,7 @@ export type SearchDone = {
 };
 
 export type PreviewData = {
-  kind: "text" | "image" | "none";
+  kind: "text" | "image" | "pdf" | "docx" | "xlsx" | "pptx" | "none";
   content?: string;
   dataUrl?: string;
   size: number;

@@ -59,6 +59,28 @@ const TEXT_EXTS: &[&str] = &[
     "vue",
 ];
 const MAX_TEXT: u64 = 300 * 1024;
+const MAX_RANGE_CHUNK: u64 = 4 * 1024 * 1024;
+
+/// 文件類預覽只回傳類型與大小，內容由前端用 read_file_range 分批讀取
+fn document_kind(ext: &str) -> Option<&'static str> {
+    match ext {
+        "pdf" => Some("pdf"),
+        "docx" => Some("docx"),
+        "xlsx" | "xlsm" | "xls" | "ods" => Some("xlsx"),
+        "pptx" => Some("pptx"),
+        _ => None,
+    }
+}
+
+fn document_preview(kind: &str, size: u64) -> PreviewData {
+    PreviewData {
+        kind: kind.into(),
+        content: None,
+        data_url: None,
+        size,
+        truncated: false,
+    }
+}
 
 fn extension_of(path: &Path) -> String {
     path.extension()
@@ -643,6 +665,9 @@ pub async fn read_preview(path: String, max_side: Option<u32>) -> AppResult<Prev
                 }
             }
         }
+        if let Some(kind) = document_kind(&ext) {
+            return Ok(document_preview(kind, size));
+        }
         if TEXT_EXTS.contains(&ext.as_str()) || size <= 64 * 1024 {
             let buf = crate::commands::sftp::read_file_bytes(&path, MAX_TEXT).await?;
             if !buf.contains(&0) {
@@ -702,6 +727,10 @@ pub async fn read_preview(path: String, max_side: Option<u32>) -> AppResult<Prev
             }
         }
 
+        if let Some(kind) = document_kind(&ext) {
+            return Ok(document_preview(kind, meta.len()));
+        }
+
         if TEXT_EXTS.contains(&ext.as_str()) || meta.len() <= 64 * 1024 {
             let file = fs::File::open(&p).map_err(|err| AppError::from_io(&err, Some(&p)))?;
             let mut buf = Vec::new();
@@ -739,6 +768,33 @@ pub async fn read_preview(path: String, max_side: Option<u32>) -> AppResult<Prev
             size: meta.len(),
             truncated: false,
         })
+    })
+    .await
+    .map_err(|err| AppError::new("TASK_ERROR", err.to_string()))?
+}
+
+#[tauri::command]
+pub async fn read_file_range(
+    path: String,
+    offset: u64,
+    length: u64,
+) -> AppResult<tauri::ipc::Response> {
+    let length = length.min(MAX_RANGE_CHUNK);
+    if crate::commands::sftp::is_sftp_path(&path) {
+        let bytes = crate::commands::sftp::read_file_range(&path, offset, length).await?;
+        return Ok(tauri::ipc::Response::new(bytes));
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        use std::io::{Seek, SeekFrom};
+        let p = PathBuf::from(&path);
+        let mut file = fs::File::open(&p).map_err(|err| AppError::from_io(&err, Some(&p)))?;
+        file.seek(SeekFrom::Start(offset))
+            .map_err(|err| AppError::from_io(&err, Some(&p)))?;
+        let mut buf = Vec::with_capacity(length as usize);
+        file.take(length)
+            .read_to_end(&mut buf)
+            .map_err(|err| AppError::from_io(&err, Some(&p)))?;
+        Ok(tauri::ipc::Response::new(buf))
     })
     .await
     .map_err(|err| AppError::new("TASK_ERROR", err.to_string()))?

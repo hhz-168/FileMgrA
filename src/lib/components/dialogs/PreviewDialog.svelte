@@ -5,50 +5,99 @@
   import { app } from "$lib/state/app.svelte";
   import type { AppError, PreviewData } from "$lib/types";
   import { formatSize } from "$lib/utils";
+  import { docLoadGate, isDocKind } from "$lib/preview/fileBytes";
+  import Icon from "../Icon.svelte";
+  import DocumentPreview from "../DocumentPreview.svelte";
   import Modal from "../Modal.svelte";
 
   let { path, name }: { path: string; name: string } = $props();
 
   let data = $state<PreviewData | null>(null);
+  let dataPath = $state<string | null>(null);
   let error = $state<AppError | null>(null);
+  let errorPath = $state<string | null>(null);
   let loading = $state(true);
+  let armedPath = $state<string | null>(null);
+  let loadSeq = 0;
+
+  const currentData = $derived(data && dataPath === path ? data : null);
+  const currentError = $derived(error && errorPath === path ? error : null);
+  // SFTP 遠端檔案（含圖片、文字）可能很慢；Office 大檔解析較重：先顯示按鈕，按下才載入
+  const gateReason = $derived.by((): "remote" | "large" | null => {
+    if (!currentData) return null;
+    if (isDocKind(currentData.kind)) {
+      return docLoadGate(path, currentData.kind, currentData.size);
+    }
+    if (/^sftp:\/\//i.test(path)) return "remote";
+    return null;
+  });
+  const waitingForClick = $derived(gateReason !== null && armedPath !== path);
 
   $effect(() => {
     const target = path;
+    const seq = ++loadSeq;
     loading = true;
     error = null;
+    errorPath = null;
     data = null;
+    dataPath = null;
+    armedPath = null;
     api
       .readPreview(target, 1100)
       .then((result) => {
+        if (seq !== loadSeq) return;
         data = result;
+        dataPath = target;
         loading = false;
       })
       .catch((err) => {
+        if (seq !== loadSeq) return;
         error = toAppError(err);
+        errorPath = target;
         loading = false;
       });
   });
 </script>
 
-<Modal title="{$t('dialog.previewTitle')} · {name}" onClose={() => app.closeDialog()} width="760px">
-  {#if loading}
+<Modal
+  title="{$t('dialog.previewTitle')} · {name}"
+  onClose={() => app.closeDialog()}
+  width="760px"
+  resizable
+>
+  {#if loading || (!currentData && !currentError)}
     <div class="preview-state">
       <span class="spinner"></span>
       {$t("dialog.previewLoading")}
     </div>
-  {:else if error}
-    <div class="preview-state error">{$t("errors.PREVIEW_FAILED")}：{translateError(error, $t)}</div>
-  {:else if data?.kind === "image"}
-    <div class="image-wrap">
-      <img src={data.dataUrl} alt={name} />
+  {:else if currentError}
+    <div class="preview-state error">{$t("errors.PREVIEW_FAILED")}：{translateError(currentError, $t)}</div>
+  {:else if waitingForClick && currentData}
+    <div class="preview-state column">
+      <span>
+        {gateReason === "remote" ? $t("dialog.previewRemoteHint") : $t("dialog.previewLargeHint")}
+      </span>
+      <span class="preview-size">{formatSize(currentData.size)}</span>
+      <button type="button" class="btn primary" onclick={() => (armedPath = path)}>
+        <Icon name="eye" size={13} />
+        {$t("dialog.previewLoadButton")}
+      </button>
     </div>
-    <p class="hint">{$t("dialog.propSize")}：{formatSize(data.size)}</p>
-  {:else if data?.kind === "text"}
-    <pre class="text-preview">{data.content}</pre>
-    {#if data.truncated}
-      <p class="hint">{$t("dialog.previewTruncated")} · {formatSize(data.size)}</p>
+  {:else if currentData?.kind === "image"}
+    <div class="image-wrap">
+      <img src={currentData.dataUrl} alt={name} />
+    </div>
+    <p class="hint">{$t("dialog.propSize")}：{formatSize(currentData.size)}</p>
+  {:else if currentData?.kind === "text"}
+    <pre class="text-preview">{currentData.content}</pre>
+    {#if currentData.truncated}
+      <p class="hint">{$t("dialog.previewTruncated")} · {formatSize(currentData.size)}</p>
     {/if}
+  {:else if currentData && isDocKind(currentData.kind)}
+    <div class="doc-dialog-wrap">
+      <DocumentPreview kind={currentData.kind} {path} size={currentData.size} />
+    </div>
+    <p class="hint">{$t("dialog.propSize")}：{formatSize(currentData.size)}</p>
   {:else}
     <div class="preview-state">{$t("dialog.previewUnsupported")}</div>
   {/if}
@@ -72,6 +121,15 @@
 
   .preview-state.error {
     color: var(--danger);
+  }
+
+  .preview-state.column {
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .preview-size {
+    font-size: 12px;
   }
 
   .image-wrap {
@@ -107,5 +165,12 @@
     white-space: pre-wrap;
     word-break: break-word;
     user-select: text;
+  }
+
+  .doc-dialog-wrap {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 64vh;
+    min-height: 240px;
   }
 </style>

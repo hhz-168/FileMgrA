@@ -203,13 +203,19 @@ export const PREVIEW_TEXT_EXTS = [
   "java", "go", "rb", "php", "sql", "svg", "lock", "gitignore", "dockerfile", "vue",
 ];
 
+export const PREVIEW_DOC_EXTS = ["pdf", "docx", "xlsx", "xls", "xlsm", "ods", "pptx"];
+
 export function isPreviewableEntry(
   entry: Pick<DirEntryInfo, "isDir" | "extension"> | null | undefined
 ): boolean {
   if (!entry || entry.isDir) return false;
   const ext = (entry.extension ?? "").toLowerCase();
   if (!ext) return false;
-  return PREVIEW_IMAGE_EXTS.includes(ext) || PREVIEW_TEXT_EXTS.includes(ext);
+  return (
+    PREVIEW_IMAGE_EXTS.includes(ext) ||
+    PREVIEW_TEXT_EXTS.includes(ext) ||
+    PREVIEW_DOC_EXTS.includes(ext)
+  );
 }
 
 const PACKAGE_EXTS = new Set([

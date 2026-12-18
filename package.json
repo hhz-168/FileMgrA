@@ -18,7 +18,11 @@
     "@tauri-apps/plugin-clipboard-manager": "^2.5.0",
     "@tauri-apps/plugin-dialog": "^2.9.0",
     "@tauri-apps/plugin-opener": "^2",
-    "svelte-i18n": "^4.0.1"
+    "docx-preview": "^0.4.1",
+    "pdfjs-dist": "^6.5.438",
+    "pptx-preview": "1.0.7",
+    "svelte-i18n": "^4.0.1",
+    "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz"
   },
   "devDependencies": {
     "@sveltejs/adapter-static": "^3.0.10",

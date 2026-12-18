@@ -6,11 +6,13 @@
     onClose,
     children,
     width = "480px",
+    resizable = false,
   }: {
     title: string;
     onClose?: () => void;
     children: import("svelte").Snippet;
     width?: string;
+    resizable?: boolean;
   } = $props();
 
   function handleKeydown(event: KeyboardEvent) {
@@ -19,6 +21,49 @@
       onClose?.();
     }
   }
+
+  let modalEl = $state<HTMLDivElement | null>(null);
+  let pinned = $state<{ left: number; top: number; width: number; height: number } | null>(null);
+
+  // 置中的視窗直接改寬高會往兩側長；拖曳時先釘住目前左上角，右下角才會跟著游標
+  function startResize(event: PointerEvent) {
+    if (event.button !== 0 || !modalEl) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const handle = event.currentTarget as HTMLElement;
+    handle.setPointerCapture(event.pointerId);
+    const rect = modalEl.getBoundingClientRect();
+    const startX = event.clientX;
+    const startY = event.clientY;
+    pinned = { left: rect.left, top: rect.top, width: rect.width, height: rect.height };
+
+    const onMove = (ev: PointerEvent) => {
+      if (!pinned) return;
+      pinned = {
+        ...pinned,
+        width: Math.max(360, Math.min(window.innerWidth - rect.left - 8, rect.width + ev.clientX - startX)),
+        height: Math.max(260, Math.min(window.innerHeight - rect.top - 8, rect.height + ev.clientY - startY)),
+      };
+    };
+    const onUp = () => {
+      handle.removeEventListener("pointermove", onMove);
+      handle.removeEventListener("pointerup", onUp);
+      handle.removeEventListener("pointercancel", onUp);
+      handle.removeEventListener("lostpointercapture", onUp);
+      document.body.classList.remove("resizing-preview");
+    };
+    document.body.classList.add("resizing-preview");
+    handle.addEventListener("pointermove", onMove);
+    handle.addEventListener("pointerup", onUp);
+    handle.addEventListener("pointercancel", onUp);
+    handle.addEventListener("lostpointercapture", onUp);
+  }
+
+  const modalStyle = $derived(
+    pinned
+      ? `position: fixed; left: ${pinned.left}px; top: ${pinned.top}px; width: ${pinned.width}px; height: ${pinned.height}px; max-width: none; max-height: none; animation: none`
+      : `width: ${width}`
+  );
 </script>
 
 <svelte:window onkeydown={handleKeydown} />
@@ -30,7 +75,15 @@
     if (event.target === event.currentTarget) onClose?.();
   }}
 >
-  <div class="modal" style="width: {width}" role="dialog" aria-modal="true" aria-label={title}>
+  <div
+    class="modal"
+    class:resizable
+    style={modalStyle}
+    bind:this={modalEl}
+    role="dialog"
+    aria-modal="true"
+    aria-label={title}
+  >
     <header class="modal-header">
       <h2>{title}</h2>
       <button type="button" class="icon-btn" onclick={() => onClose?.()} aria-label="close">
@@ -40,6 +93,14 @@
     <div class="modal-body">
       {@render children()}
     </div>
+    {#if resizable}
+      <div
+        class="resize-grip"
+        role="presentation"
+        onpointerdown={startResize}
+        ondblclick={() => (pinned = null)}
+      ></div>
+    {/if}
   </div>
 </div>
 
@@ -90,6 +151,36 @@
     padding: 16px 18px 18px;
     overflow-y: auto;
     min-height: 0;
+  }
+
+  .modal.resizable {
+    position: relative;
+    min-width: 360px;
+    min-height: 260px;
+  }
+
+  .modal.resizable .modal-body {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .resize-grip {
+    position: absolute;
+    right: 0;
+    bottom: 0;
+    width: 16px;
+    height: 16px;
+    cursor: nwse-resize;
+    touch-action: none;
+    background: linear-gradient(
+      135deg,
+      transparent 0 55%,
+      var(--border-strong) 55% 62%,
+      transparent 62% 72%,
+      var(--border-strong) 72% 79%,
+      transparent 79%
+    );
   }
 
   @keyframes fade-in {

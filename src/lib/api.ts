@@ -96,6 +96,8 @@ export const api = {
 
   readPreview: (path: string, maxSide?: number) =>
     invoke<PreviewData>("read_preview", { path, maxSide }),
+  readFileRange: (path: string, offset: number, length: number) =>
+    invoke<ArrayBuffer>("read_file_range", { path, offset, length }),
   getThumbnail: (path: string, size?: number) =>
     invoke<string | null>("get_thumbnail", { path, size }),
 

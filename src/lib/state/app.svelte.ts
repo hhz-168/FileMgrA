@@ -309,6 +309,8 @@ class AppState {
   visibleColumns = $state<ColumnKey[]>(["name", "size", "modified"]);
   columnWidths = $state<ColumnWidths>({ ...DEFAULT_COLUMN_WIDTHS });
   autoPreview = $state(true);
+  /// 浮動預覽面板大小；height 為 null 時佔滿可用高度
+  previewPanelSize = $state<{ width: number; height: number | null }>({ width: 380, height: null });
   layoutSizing = $state<Record<string, LayoutSizing>>({});
   openWithDefaults = $state<Record<string, string>>({});
   renaming = $state<RenameState | null>(null);
@@ -432,6 +434,18 @@ class AppState {
       this.columnWidths = widths;
     }
     if (typeof saved.autoPreview === "boolean") this.autoPreview = saved.autoPreview;
+    const panel = saved.previewPanelSize as { width?: unknown; height?: unknown } | undefined;
+    const finiteSize = (value: unknown, min: number): number | null =>
+      typeof value === "number" && Number.isFinite(value)
+        ? Math.max(min, Math.round(value))
+        : null;
+    const panelWidth = finiteSize(panel?.width, 260);
+    if (panel && typeof panel === "object" && panelWidth !== null) {
+      this.previewPanelSize = {
+        width: panelWidth,
+        height: finiteSize(panel.height, 200),
+      };
+    }
     const savedSizes =
       saved.layoutSizing && typeof saved.layoutSizing === "object"
         ? (saved.layoutSizing as Record<string, unknown>)
@@ -1854,6 +1868,19 @@ class AppState {
     this.saveSoon();
   }
 
+  setPreviewPanelSize(size: { width: number; height: number | null }) {
+    this.previewPanelSize = {
+      width: Math.max(260, Math.round(size.width)),
+      height: size.height === null ? null : Math.max(200, Math.round(size.height)),
+    };
+    this.saveSoon();
+  }
+
+  resetPreviewPanelSize() {
+    this.previewPanelSize = { width: 380, height: null };
+    this.saveSoon();
+  }
+
   toggleSidebarSection(key: string) {
     this.sidebarCollapsed = {
       ...this.sidebarCollapsed,
@@ -2955,6 +2982,7 @@ class AppState {
       visibleColumns: this.visibleColumns,
       columnWidths: this.columnWidths,
       autoPreview: this.autoPreview,
+      previewPanelSize: this.previewPanelSize,
       layoutSizing: this.layoutSizing,
       openWithDefaults: this.openWithDefaults,
       panePaths: this.panes.map((pane) => this.getActiveTabByPane(pane)?.path ?? ""),
