@@ -1001,10 +1001,21 @@ async fn connect(target: &SftpTarget) -> AppResult<SftpConn> {
         .map_err(map_russh_error)?;
     // russh 的 request_subsystem 只送出請求，不會等待伺服器回應；
     // 必須先確認子系統成功開啟，否則後續 SftpSession 初始化只會卡到逾時。
-    let subsystem_ok = match tokio::time::timeout(Duration::from_secs(8), channel.wait()).await {
-        Ok(Some(russh::ChannelMsg::Success)) => true,
-        _ => false,
-    };
+    // 伺服器可能先送出 WindowAdjusted 等通道訊息再送 Success，因此要迴圈等到 Success／Failure／關閉。
+    let subsystem_ok = tokio::time::timeout(Duration::from_secs(8), async {
+        loop {
+            match channel.wait().await {
+                Some(russh::ChannelMsg::Success) => return true,
+                Some(russh::ChannelMsg::Failure)
+                | Some(russh::ChannelMsg::Close)
+                | Some(russh::ChannelMsg::Eof)
+                | None => return false,
+                Some(_) => continue,
+            }
+        }
+    })
+    .await
+    .unwrap_or(false);
     if !subsystem_ok {
         // 伺服器未啟用 SFTP 子系統（例如 Synology DSM 未勾選 SFTP 服務）時，
         // 自動退回 SSH Shell / SCP 模式（透過 exec 通道執行指令與傳輸檔案），
