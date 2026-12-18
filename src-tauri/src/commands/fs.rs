@@ -2,7 +2,7 @@ use crate::error::{AppError, AppResult};
 use crate::models::{
     ConflictInfo, DirEntryInfo, DirListing, Failure, ListFields, OpProgress, OpResult,
 };
-use crate::util::{EntryFields, make_entry_with, validate_name};
+use crate::util::{EntryFields, make_entry_with, same_volume, validate_name};
 use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::fs::{self, File};
@@ -924,6 +924,30 @@ pub async fn move_files(
     }
     let cancels = state.cancels.clone();
     run_operation(app, cancels, op_id, "move", sources, dest_dir, policy).await
+}
+
+/// 拖放／貼上的預設動作判斷（共用規則）：
+/// 所有來源與目的地同一磁碟區 → `move`，否則 → `copy`。
+/// SFTP 遠端路徑一律視為不同磁碟區；來源為空時回傳 `copy`（較安全）。
+fn transfer_kind_for(sources: &[String], dest_dir: &str) -> &'static str {
+    if sources.is_empty() || crate::commands::sftp::is_sftp_path(dest_dir) {
+        return "copy";
+    }
+    let dest = Path::new(dest_dir);
+    let all_same = sources.iter().all(|src| {
+        !crate::commands::sftp::is_sftp_path(src) && same_volume(Path::new(src), dest)
+    });
+    if all_same { "move" } else { "copy" }
+}
+
+/// 回傳預設動作（`"move"` 或 `"copy"`），供前端拖放游標提示與放開時使用。
+/// 會做 metadata 呼叫，放到背景執行緒避免網路磁碟阻塞。
+#[tauri::command]
+pub async fn default_transfer_kind(sources: Vec<String>, dest_dir: String) -> AppResult<String> {
+    let kind = tauri::async_runtime::spawn_blocking(move || transfer_kind_for(&sources, &dest_dir))
+        .await
+        .map_err(|err| AppError::new("TASK_ERROR", err.to_string()))?;
+    Ok(kind.to_string())
 }
 
 #[tauri::command]

@@ -37,6 +37,62 @@ pub fn is_network_path(path: &str) -> bool {
     false
 }
 
+/// 依路徑字串解析 Windows 路徑所屬的磁碟區識別字串（純字串處理，不做 I/O）。
+/// - `C:\...` → `c:`
+/// - `\\host\share\...`、`\\?\UNC\host\share\...` → `\\host\share`
+/// 無法辨識時回傳 None。
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn windows_volume_key(path: &str) -> Option<String> {
+    let mut p = path.trim().replace('/', "\\");
+    if let Some(rest) = p.strip_prefix("\\\\?\\UNC\\") {
+        p = format!("\\\\{rest}");
+    } else if let Some(rest) = p.strip_prefix("\\\\?\\") {
+        p = rest.to_string();
+    }
+    if let Some(rest) = p.strip_prefix("\\\\") {
+        let mut parts = rest.split('\\').filter(|s| !s.is_empty());
+        let host = parts.next()?;
+        let share = parts.next()?;
+        return Some(format!("\\\\{host}\\{share}").to_ascii_lowercase());
+    }
+    let bytes = p.as_bytes();
+    if bytes.len() >= 2 && bytes[1] == b':' && bytes[0].is_ascii_alphabetic() {
+        return Some(format!("{}:", (bytes[0] as char).to_ascii_lowercase()));
+    }
+    None
+}
+
+/// 判斷來源與目的地是否位於同一磁碟區（同一檔案系統）。
+/// - Unix／macOS：比較 `st_dev`
+/// - Windows：比較磁碟代號，或 UNC 的 `\\host\share`
+/// 無法判斷時回傳 false（視為不同磁碟區，會採用較安全的複製）。
+pub fn same_volume(src: &Path, dst: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        // 來源以 symlink_metadata 判斷（移動的是連結本身）；目的地為目錄，追蹤連結
+        match (std::fs::symlink_metadata(src), std::fs::metadata(dst)) {
+            (Ok(a), Ok(b)) => a.dev() == b.dev(),
+            _ => false,
+        }
+    }
+    #[cfg(windows)]
+    {
+        match (
+            windows_volume_key(&src.to_string_lossy()),
+            windows_volume_key(&dst.to_string_lossy()),
+        ) {
+            (Some(a), Some(b)) => a == b,
+            _ => false,
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = (src, dst);
+        false
+    }
+}
+
 /// 產生以時間戳為基礎的唯一 ID（prefix-<毫秒>）
 pub fn unique_id(prefix: &str) -> String {
     let ms = SystemTime::now()
@@ -206,4 +262,36 @@ pub fn validate_name(name: &str) -> AppResult<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_volume_key_parses_drive_and_unc() {
+        assert_eq!(windows_volume_key("C:\\a\\b").as_deref(), Some("c:"));
+        assert_eq!(windows_volume_key("d:/x").as_deref(), Some("d:"));
+        assert_eq!(
+            windows_volume_key("\\\\Host\\Share\\dir\\f").as_deref(),
+            Some("\\\\host\\share")
+        );
+        assert_eq!(
+            windows_volume_key("\\\\?\\UNC\\host\\share\\x").as_deref(),
+            Some("\\\\host\\share")
+        );
+        assert_eq!(windows_volume_key("\\\\?\\E:\\x").as_deref(), Some("e:"));
+        assert_eq!(windows_volume_key("/unix/path"), None);
+    }
+
+    #[test]
+    fn same_volume_true_for_siblings_in_same_dir() {
+        let dir = std::env::temp_dir().join(format!("same_volume_{}", unique_id("t")));
+        std::fs::create_dir_all(dir.join("a")).unwrap();
+        std::fs::create_dir_all(dir.join("b")).unwrap();
+        let file = dir.join("a").join("f.txt");
+        std::fs::write(&file, b"x").unwrap();
+        assert!(same_volume(&file, &dir.join("b")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

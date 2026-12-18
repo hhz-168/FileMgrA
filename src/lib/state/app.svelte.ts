@@ -316,6 +316,8 @@ class AppState {
   dragActive = $state(false);
   dragHoverDir = $state<string | null>(null);
   dragGhost = $state<{ x: number; y: number; label: string; copy: boolean } | null>(null);
+  /** 目前懸停目標的預設動作（同磁碟 → move，否則 copy），由後端判斷 */
+  dragDefaultKind = $state<"copy" | "move">("move");
   externalDropDir = $state<string | null>(null);
   systemDirs = $state<SystemDirs | null>(null);
   drives = $state<DriveInfo[]>([]);
@@ -1551,6 +1553,39 @@ class AppState {
     this.dragSourcePaneId = sourcePaneId;
     this.dragActive = true;
     this.dragHoverDir = null;
+    this.dragDefaultKind = "move";
+  }
+
+  /** 後端判斷預設動作；失敗時保守採用複製（不會刪除來源） */
+  async resolveDefaultTransferKind(paths: string[], destDir: string): Promise<"copy" | "move"> {
+    try {
+      return await api.defaultTransferKind(paths, destDir);
+    } catch {
+      return "copy";
+    }
+  }
+
+  private dragDefaultSeq = 0;
+
+  /** 游標懸停目標改變時，更新游標提示所用的預設動作 */
+  setDragHover(dir: string | null) {
+    if (dir === this.dragHoverDir) return;
+    this.dragHoverDir = dir;
+    const seq = ++this.dragDefaultSeq;
+    if (!dir || this.dragPaths.length === 0) return;
+    void this.resolveDefaultTransferKind(this.dragPaths, dir).then((kind) => {
+      if (seq === this.dragDefaultSeq) this.dragDefaultKind = kind;
+    });
+  }
+
+  /**
+   * 依修飾鍵決定是否複製（用於游標提示）：
+   * Ctrl／Alt → 複製；Shift → 移動；其餘依預設動作。
+   */
+  dragCopyFor(ev: { ctrlKey: boolean; altKey: boolean; shiftKey: boolean }): boolean {
+    if (ev.ctrlKey || ev.altKey) return true;
+    if (ev.shiftKey) return false;
+    return this.dragDefaultKind === "copy";
   }
 
   updateDragGhost(clientX: number, clientY: number, copy: boolean) {
@@ -1569,6 +1604,8 @@ class AppState {
     this.dragSourcePaneId = null;
     this.dragActive = false;
     this.dragHoverDir = null;
+    this.dragDefaultKind = "move";
+    this.dragDefaultSeq++;
     this.dragGhost = null;
   }
 
@@ -1592,16 +1629,23 @@ class AppState {
     this.saveSoon();
   }
 
-  async dropPathsInto(targetDir: string, sourcePaneId: string | null, copy: boolean) {
+  /**
+   * 放開拖曳。`forced` 為修飾鍵強制的動作（true＝複製、false＝移動、null＝依預設）。
+   */
+  async dropPathsInto(targetDir: string, sourcePaneId: string | null, forced: boolean | null) {
     const paths = [...this.dragPaths];
     this.endPathDrag();
     if (paths.length === 0) return;
     if (sourcePaneId) {
       const sourceTab = this.getActiveTab(sourcePaneId);
       if (sourceTab && sourceTab.path === targetDir) {
-        if (!copy) return;
-        // 同目錄拖放：複製副本
+        // 同目錄拖放：只有明確要求複製時才產生副本，否則不動作
+        if (forced !== true) return;
       }
+    }
+    let copy = forced;
+    if (copy === null) {
+      copy = (await this.resolveDefaultTransferKind(paths, targetDir)) === "copy";
     }
     await this.performTransfer(copy ? "copy" : "move", paths, targetDir);
   }

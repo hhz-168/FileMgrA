@@ -426,11 +426,11 @@
         tab.anchorPath = pendingDrag.paths[0];
       }
     }
-    const copy = event.altKey || event.ctrlKey;
+    const copy = app.dragCopyFor(event);
     app.updateDragGhost(event.clientX, event.clientY, copy);
     const element = document.elementFromPoint(event.clientX, event.clientY);
     const holder = element?.closest("[data-drop-dir]") as HTMLElement | null;
-    app.dragHoverDir = holder?.dataset.dropDir ?? null;
+    app.setDragHover(holder?.dataset.dropDir ?? null);
   }
 
   function removePointerDragListeners() {
@@ -457,7 +457,8 @@
       if (wasDragging) app.endPathDrag();
       return;
     }
-    const copy = event.altKey || event.ctrlKey;
+    // 修飾鍵強制動作：Ctrl／Alt → 複製，Shift → 移動；未按則依後端判斷的預設（同磁碟移動、異磁碟複製）
+    const forced = event.ctrlKey || event.altKey ? true : event.shiftKey ? false : null;
     const element = document.elementFromPoint(event.clientX, event.clientY);
     const holder = element?.closest("[data-drop-dir]") as HTMLElement | null;
     const targetDir = holder?.dataset.dropDir ?? "";
@@ -466,7 +467,7 @@
       suppressClick = false;
     }, 0);
     if (targetDir) {
-      void app.dropPathsInto(targetDir, drag.sourcePaneId, copy);
+      void app.dropPathsInto(targetDir, drag.sourcePaneId, forced);
     } else {
       app.endPathDrag();
     }

@@ -37,6 +37,7 @@ pub fn run() {
             commands::fs::check_conflicts,
             commands::fs::copy_files,
             commands::fs::move_files,
+            commands::fs::default_transfer_kind,
             commands::fs::cancel_operation,
             commands::fs::set_file_permissions,
             commands::search::search_files,

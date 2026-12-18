@@ -45,6 +45,8 @@ export const api = {
     invoke<OpResult>("copy_files", { opId, sources, destDir, policy }),
   moveFiles: (opId: string, sources: string[], destDir: string, policy: string) =>
     invoke<OpResult>("move_files", { opId, sources, destDir, policy }),
+  defaultTransferKind: (sources: string[], destDir: string) =>
+    invoke<"copy" | "move">("default_transfer_kind", { sources, destDir }),
   cancelOperation: (opId: string) => invoke<void>("cancel_operation", { opId }),
 
   searchFiles: (searchId: string, root: string, query: string, options: SearchOptions) =>
