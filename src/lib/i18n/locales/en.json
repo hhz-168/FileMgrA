@@ -155,7 +155,10 @@
     "deleteConfirm": "Move to Trash",
     "deletePermanentTitle": "Delete Permanently",
     "deletePermanentMessage": "Permanently delete the {count} selected item(s)? This cannot be undone.",
+    "deleteNetworkPermanentMessage": "Network locations do not support Trash. The {count} selected item(s) will be permanently deleted and cannot be undone. Continue?",
     "deletePermanentConfirm": "Delete Permanently",
+    "deleteTrashUnsupportedTitle": "Cannot Move to Trash",
+    "deleteTrashUnsupportedMessage": "The following {count} network item(s) cannot be moved to Trash:\n{names}\n\nPermanently delete them instead? This cannot be undone.",
     "conflictTitle": "File Name Conflict",
     "conflictMessage": "{count} item(s) with the same name already exist in the destination: {names}",
     "conflictOverwrite": "Overwrite",
@@ -407,6 +410,8 @@
   "drag": {
     "move": "Move",
     "copy": "Copy",
+    "sameFolder": "Same folder (Ctrl to copy)",
+    "cannotDrop": "Cannot drop here",
     "items": "{count} item(s)"
   }
 }

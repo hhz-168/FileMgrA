@@ -155,7 +155,10 @@
     "deleteConfirm": "移至回收桶",
     "deletePermanentTitle": "永久刪除",
     "deletePermanentMessage": "確定要永久刪除選取的 {count} 個項目嗎？此操作無法復原。",
+    "deleteNetworkPermanentMessage": "網路位置沒有回收桶，選取的 {count} 個項目將永久刪除，無法復原。確定要刪除嗎？",
     "deletePermanentConfirm": "永久刪除",
+    "deleteTrashUnsupportedTitle": "無法移至回收桶",
+    "deleteTrashUnsupportedMessage": "以下 {count} 個網路位置項目不支援移至回收桶：\n{names}\n\n要改為永久刪除這些項目嗎？此操作無法復原。",
     "conflictTitle": "檔案名稱衝突",
     "conflictMessage": "目的地已存在 {count} 個同名項目：{names}",
     "conflictOverwrite": "覆蓋",
@@ -407,6 +410,8 @@
   "drag": {
     "move": "移動",
     "copy": "複製",
+    "sameFolder": "同目錄（按 Ctrl 複製）",
+    "cannotDrop": "無法放置",
     "items": "{count} 個項目"
   }
 }

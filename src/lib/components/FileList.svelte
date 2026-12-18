@@ -426,11 +426,10 @@
         tab.anchorPath = pendingDrag.paths[0];
       }
     }
-    const copy = app.dragCopyFor(event);
-    app.updateDragGhost(event.clientX, event.clientY, copy);
     const element = document.elementFromPoint(event.clientX, event.clientY);
     const holder = element?.closest("[data-drop-dir]") as HTMLElement | null;
     app.setDragHover(holder?.dataset.dropDir ?? null);
+    app.updateDragGhost(event.clientX, event.clientY, app.dragModeFor(event));
   }
 
   function removePointerDragListeners() {

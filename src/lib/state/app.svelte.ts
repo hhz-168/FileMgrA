@@ -315,9 +315,14 @@ class AppState {
   undoStack = $state<UndoAction[]>([]);
   dragActive = $state(false);
   dragHoverDir = $state<string | null>(null);
-  dragGhost = $state<{ x: number; y: number; label: string; copy: boolean } | null>(null);
-  /** 目前懸停目標的預設動作（同磁碟 → move，否則 copy），由後端判斷 */
-  dragDefaultKind = $state<"copy" | "move">("move");
+  dragGhost = $state<{
+    x: number;
+    y: number;
+    label: string;
+    mode: "copy" | "move" | "none";
+  } | null>(null);
+  /** 目前懸停目標的預設動作（同磁碟 → move，否則 copy；解析中為 null），由後端判斷 */
+  dragDefaultKind = $state<"copy" | "move" | null>(null);
   externalDropDir = $state<string | null>(null);
   systemDirs = $state<SystemDirs | null>(null);
   drives = $state<DriveInfo[]>([]);
@@ -1257,13 +1262,19 @@ class AppState {
     for (const p of paths) {
       if (this.blockIfOffline(p)) return;
     }
-    // 網路位置（UNC、SMB、WebDAV、SFTP）沒有回收桶，全部都是網路位置時改採永久刪除（仍會跳出確認）
-    if (!permanent && paths.length > 0 && paths.every((p) => isNetworkPath(p))) {
+    // 網路位置（UNC、SMB、WebDAV、SFTP）沒有回收桶，全部都是網路位置時改採永久刪除（仍會跳出確認並說明原因）
+    const forcedByNetwork = !permanent && paths.length > 0 && paths.every((p) => isNetworkPath(p));
+    if (forcedByNetwork) {
       permanent = true;
     }
+    const messageKey = forcedByNetwork
+      ? "dialog.deleteNetworkPermanentMessage"
+      : permanent
+        ? "dialog.deletePermanentMessage"
+        : "dialog.deleteMessage";
     const ok = await this.confirm({
       title: t(permanent ? "dialog.deletePermanentTitle" : "dialog.deleteTitle"),
-      message: t(permanent ? "dialog.deletePermanentMessage" : "dialog.deleteMessage", {
+      message: t(messageKey, {
         count: paths.length,
       }),
       confirmLabel: t(permanent ? "dialog.deletePermanentConfirm" : "dialog.deleteConfirm"),
@@ -1282,11 +1293,19 @@ class AppState {
       bytesTotal: 0,
     };
     this.operations.push(op);
+    let unsupportedPaths: string[] = [];
     try {
       const result = permanent ? await api.deletePermanent(paths) : await api.deleteToTrash(paths);
-      if (result.failed.length > 0) {
-        this.toast("error", `${t("op.delete")}：${this.makeSummary(result)}`);
-      } else {
+      const unsupported = !permanent
+        ? result.failed.filter((item) => item.code === "NOT_SUPPORTED")
+        : [];
+      const otherFailed = result.failed.filter((item) => item.code !== "NOT_SUPPORTED");
+      unsupportedPaths = unsupported.map((item) => item.path);
+
+      if (otherFailed.length > 0) {
+        const reason = otherFailed[0].message ? `（${otherFailed[0].message}）` : "";
+        this.toast("error", `${t("op.delete")}：${this.makeSummary(result)}${reason}`);
+      } else if (result.succeeded.length > 0 && unsupported.length === 0) {
         this.toast("success", `${t("op.delete")}：${this.makeSummary(result)}`);
       }
       const affected = new Set<string>([tab.path]);
@@ -1299,6 +1318,43 @@ class AppState {
       setTimeout(() => {
         this.operations = this.operations.filter((item) => item.opId !== opId);
       }, 1000);
+    }
+
+    // 混合選取時，對不支援回收桶的網路項目提供「改為永久刪除」的確認流程
+    if (unsupportedPaths.length > 0) {
+      const maxShown = 5;
+      const shown = unsupportedPaths.slice(0, maxShown).map((p) => `• ${basename(p)}`);
+      if (unsupportedPaths.length > maxShown) {
+        shown.push(`… (+${unsupportedPaths.length - maxShown})`);
+      }
+      const retryPermanent = await this.confirm({
+        title: t("dialog.deleteTrashUnsupportedTitle"),
+        message: t("dialog.deleteTrashUnsupportedMessage", {
+          count: unsupportedPaths.length,
+          names: shown.join("\n"),
+        }),
+        confirmLabel: t("dialog.deletePermanentConfirm"),
+        danger: true,
+      });
+      if (retryPermanent) {
+        try {
+          const retryResult = await api.deletePermanent(unsupportedPaths);
+          if (retryResult.failed.length > 0) {
+            const reason = retryResult.failed[0].message
+              ? `（${retryResult.failed[0].message}）`
+              : "";
+            this.toast("error", `${t("op.delete")}：${this.makeSummary(retryResult)}${reason}`);
+          } else {
+            this.toast("success", `${t("op.delete")}：${this.makeSummary(retryResult)}`);
+          }
+          const affected = new Set<string>([tab.path]);
+          for (const p of unsupportedPaths) affected.add(dirname(p));
+          await this.refreshTabsByPaths(affected);
+          this.updateDiskSpace();
+        } catch (err) {
+          this.errorToast(err);
+        }
+      }
     }
   }
 
@@ -1549,7 +1605,7 @@ class AppState {
     this.dragSourcePaneId = sourcePaneId;
     this.dragActive = true;
     this.dragHoverDir = null;
-    this.dragDefaultKind = "move";
+    this.dragDefaultKind = null;
   }
 
   /** 後端判斷預設動作；失敗時保守採用複製（不會刪除來源） */
@@ -1563,36 +1619,62 @@ class AppState {
 
   private dragDefaultSeq = 0;
 
+  private isHoveringSameFolder(dir: string | null): boolean {
+    if (!dir || !this.dragSourcePaneId) return false;
+    const sourceTab = this.getActiveTab(this.dragSourcePaneId);
+    return Boolean(sourceTab && sourceTab.path === dir);
+  }
+
   /** 游標懸停目標改變時，更新游標提示所用的預設動作 */
   setDragHover(dir: string | null) {
     if (dir === this.dragHoverDir) return;
     this.dragHoverDir = dir;
+    this.dragDefaultKind = null;
     const seq = ++this.dragDefaultSeq;
-    if (!dir || this.dragPaths.length === 0) return;
+    if (!dir || this.dragPaths.length === 0 || this.isHoveringSameFolder(dir)) return;
     void this.resolveDefaultTransferKind(this.dragPaths, dir).then((kind) => {
-      if (seq === this.dragDefaultSeq) this.dragDefaultKind = kind;
+      if (seq !== this.dragDefaultSeq) return;
+      this.dragDefaultKind = kind;
+      if (this.dragGhost && this.dragGhost.mode === "none") {
+        this.updateDragGhost(this.dragGhost.x, this.dragGhost.y, kind);
+      }
     });
   }
 
   /**
-   * 依修飾鍵決定是否複製（用於游標提示）：
-   * Ctrl／Alt → 複製；Shift → 移動；其餘依預設動作。
+   * 依懸停目標與修飾鍵決定游標提示動作：
+   * - 無有效目標：none
+   * - 同資料夾：僅 Ctrl／Alt 為 copy，其餘 none（放開不會動作）
+   * - 異資料夾：Ctrl／Alt → copy；Shift → move；其餘依後端預設（解析完成前為 none，避免誤閃）
    */
-  dragCopyFor(ev: { ctrlKey: boolean; altKey: boolean; shiftKey: boolean }): boolean {
-    if (ev.ctrlKey || ev.altKey) return true;
-    if (ev.shiftKey) return false;
-    return this.dragDefaultKind === "copy";
+  dragModeFor(ev: {
+    ctrlKey: boolean;
+    altKey: boolean;
+    shiftKey: boolean;
+  }): "copy" | "move" | "none" {
+    if (!this.dragHoverDir) return "none";
+    if (this.isHoveringSameFolder(this.dragHoverDir)) {
+      return ev.ctrlKey || ev.altKey ? "copy" : "none";
+    }
+    if (ev.ctrlKey || ev.altKey) return "copy";
+    if (ev.shiftKey) return "move";
+    return this.dragDefaultKind ?? "none";
   }
 
-  updateDragGhost(clientX: number, clientY: number, copy: boolean) {
+  updateDragGhost(clientX: number, clientY: number, mode: "copy" | "move" | "none") {
     const count = this.dragPaths.length;
     if (count === 0) {
       this.dragGhost = null;
       return;
     }
     const target = count === 1 ? basename(this.dragPaths[0]) : t("drag.items", { count });
-    const label = `${t(copy ? "drag.copy" : "drag.move")}：${target}`;
-    this.dragGhost = { x: clientX, y: clientY, label, copy };
+    let prefix: string | null = null;
+    if (mode === "copy") prefix = t("drag.copy");
+    else if (mode === "move") prefix = t("drag.move");
+    else if (this.isHoveringSameFolder(this.dragHoverDir)) prefix = t("drag.sameFolder");
+    else if (!this.dragHoverDir) prefix = t("drag.cannotDrop");
+    const label = prefix ? `${prefix}：${target}` : target;
+    this.dragGhost = { x: clientX, y: clientY, label, mode };
   }
 
   endPathDrag() {
@@ -1600,7 +1682,7 @@ class AppState {
     this.dragSourcePaneId = null;
     this.dragActive = false;
     this.dragHoverDir = null;
-    this.dragDefaultKind = "move";
+    this.dragDefaultKind = null;
     this.dragDefaultSeq++;
     this.dragGhost = null;
   }
@@ -2609,20 +2691,33 @@ class AppState {
       });
     }
     items.push({ type: "separator" });
-    items.push({
-      label: t("context.delete"),
-      icon: "trash",
-      danger: true,
-      shortcut: "Delete",
-      action: () => void this.deleteEntries(tab, selectedPaths, false),
-    });
-    items.push({
-      label: t("context.deletePermanent"),
-      icon: "trash",
-      danger: true,
-      shortcut: "Shift+Delete",
-      action: () => void this.deleteEntries(tab, selectedPaths, true),
-    });
+    const allNetwork =
+      selectedPaths.length > 0 && selectedPaths.every((p) => isNetworkPath(p));
+    if (allNetwork) {
+      // 網路位置沒有回收桶，選單直接顯示「永久刪除」，避免出現無效的「移至回收桶」
+      items.push({
+        label: t("context.deletePermanent"),
+        icon: "trash",
+        danger: true,
+        shortcut: "Delete",
+        action: () => void this.deleteEntries(tab, selectedPaths, true),
+      });
+    } else {
+      items.push({
+        label: t("context.delete"),
+        icon: "trash",
+        danger: true,
+        shortcut: "Delete",
+        action: () => void this.deleteEntries(tab, selectedPaths, false),
+      });
+      items.push({
+        label: t("context.deletePermanent"),
+        icon: "trash",
+        danger: true,
+        shortcut: "Shift+Delete",
+        action: () => void this.deleteEntries(tab, selectedPaths, true),
+      });
+    }
     items.push({ type: "separator" });
     items.push({
       label: t("context.properties"),

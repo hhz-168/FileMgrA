@@ -215,10 +215,13 @@
     {#if app.dragGhost}
       <div
         class="drag-ghost"
-        class:copy={app.dragGhost.copy}
+        class:copy={app.dragGhost.mode === "copy"}
+        class:muted={app.dragGhost.mode === "none"}
         style="left: {app.dragGhost.x + 14}px; top: {app.dragGhost.y + 14}px"
       >
-        <Icon name={app.dragGhost.copy ? "copy" : "cut"} size={14} />
+        {#if app.dragGhost.mode !== "none"}
+          <Icon name={app.dragGhost.mode === "copy" ? "copy" : "cut"} size={14} />
+        {/if}
         <span>{app.dragGhost.label}</span>
       </div>
     {/if}
@@ -305,6 +308,11 @@
   .drag-ghost.copy {
     border-color: color-mix(in srgb, var(--accent) 50%, var(--border));
     color: var(--accent);
+  }
+
+  .drag-ghost.muted {
+    opacity: 0.75;
+    color: var(--text-muted);
   }
 
   .splash-text {
