@@ -257,31 +257,19 @@ pub async fn set_file_permissions(paths: Vec<String>, mode: u32) -> AppResult<Op
 
 #[tauri::command]
 pub async fn delete_to_trash(paths: Vec<String>) -> AppResult<OpResult> {
-    if paths.iter().any(|p| crate::commands::sftp::is_sftp_path(p)) {
-        let mut result = OpResult::default();
-        for path in paths {
-            if crate::commands::sftp::is_sftp_path(&path) {
-                result.failed.push(Failure {
-                    path,
-                    code: "TRASH_FAILED".into(),
-                    message: "SFTP 檔案不支援移至回收桶，請使用永久刪除".into(),
-                });
-                continue;
-            }
-            match trash::delete(&path) {
-                Ok(()) => result.succeeded.push(path),
-                Err(err) => result.failed.push(Failure {
-                    path,
-                    code: "TRASH_FAILED".into(),
-                    message: err.to_string(),
-                }),
-            }
-        }
-        return Ok(result);
-    }
     tauri::async_runtime::spawn_blocking(move || {
         let mut result = OpResult::default();
         for path in paths {
+            // 網路位置（UNC、SMB、WebDAV、SFTP、遠端磁碟）沒有可用的回收桶，
+            // 直接回報不支援，由前端改用永久刪除；不嘗試 trash，避免系統回傳難懂的錯誤
+            if crate::util::is_network_path(&path) {
+                result.failed.push(Failure {
+                    path,
+                    code: "NOT_SUPPORTED".into(),
+                    message: "網路位置不支援移至回收桶，請使用永久刪除".into(),
+                });
+                continue;
+            }
             match trash::delete(&path) {
                 Ok(()) => result.succeeded.push(path),
                 Err(err) => {

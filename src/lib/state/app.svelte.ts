@@ -1257,12 +1257,8 @@ class AppState {
     for (const p of paths) {
       if (this.blockIfOffline(p)) return;
     }
-    // SFTP 沒有本機回收桶，全部都在 SFTP 時改採永久刪除（仍會跳出確認）
-    if (
-      !permanent &&
-      paths.length > 0 &&
-      paths.every((p) => p.toLowerCase().startsWith("sftp://"))
-    ) {
+    // 網路位置（UNC、SMB、WebDAV、SFTP）沒有回收桶，全部都是網路位置時改採永久刪除（仍會跳出確認）
+    if (!permanent && paths.length > 0 && paths.every((p) => isNetworkPath(p))) {
       permanent = true;
     }
     const ok = await this.confirm({
