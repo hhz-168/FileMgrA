@@ -6,6 +6,7 @@
   import { app } from "$lib/state/app.svelte";
   import type { ColumnKey, DirEntryInfo, PaneTab } from "$lib/types";
   import { dirname, formatDate, formatSize, isNetworkPath } from "$lib/utils";
+  import FileTypeIcon from "./FileTypeIcon.svelte";
   import Icon from "./Icon.svelte";
   import RenameInput from "./RenameInput.svelte";
 
@@ -590,7 +591,9 @@
                 {:else if thumbUrl(entry)}
                   <img class="grid-thumb" src={thumbUrl(entry)} alt="" draggable="false" />
                 {:else}
-                  <span class="file-icon grid-file-icon"><Icon name="file" size={34} /></span>
+                  <span class="file-icon grid-file-icon">
+                    <FileTypeIcon name={entry.name} extension={entry.extension} size={46} />
+                  </span>
                 {/if}
               </span>
               {#if renamingPath === entry.path}
@@ -637,7 +640,9 @@
                     {:else if thumbUrl(entry)}
                       <img class="thumb" src={thumbUrl(entry)} alt="" draggable="false" />
                     {:else}
-                      <span class="file-icon"><Icon name="file" size={16} /></span>
+                      <span class="file-icon">
+                        <FileTypeIcon name={entry.name} extension={entry.extension} size={16} />
+                      </span>
                     {/if}
                     {#if renamingPath === entry.path}
                       <RenameInput
