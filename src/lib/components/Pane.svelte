@@ -267,7 +267,18 @@
           />
         </form>
       {:else}
-        <div class="address-bar" title={tab.path}>
+        <!-- svelte-ignore a11y_no_static_element_interactions -->
+        <div
+          class="address-bar"
+          title={tab.path}
+          ondblclick={(event) => {
+            const target = event.target as HTMLElement;
+            if (target.closest("button")) return;
+            event.preventDefault();
+            if (!isActive) app.activatePane(pane.id);
+            app.startEditAddress();
+          }}
+        >
           <div class="breadcrumbs">
             {#each splitPath(tab.path) as segment, segIndex (segment.path + segIndex)}
               {#if segIndex > 0}

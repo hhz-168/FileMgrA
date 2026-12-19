@@ -29,6 +29,7 @@
     "mp4", "mov", "m4v", "webm", "mkv", "avi", "mpg", "mpeg", "pdf",
   ];
 
+  let rootEl = $state<HTMLDivElement | null>(null);
   let viewport = $state<HTMLDivElement | null>(null);
   let scrollTop = $state(0);
   let viewportHeight = $state(500);
@@ -145,10 +146,12 @@
         el.scrollTop = bottom - el.clientHeight;
       }
     } else {
-      const top = index * ROW_HEIGHT;
+      // 列表模式的 sticky 表頭（HEADER_HEIGHT）佔據可視範圍頂部，列位置需加上表頭高度，
+      // 否則焦點列會被滾到視窗外（只露出底部幾 px），看起來像只有捲動而沒有選取。
+      const top = HEADER_HEIGHT + index * ROW_HEIGHT;
       const bottom = top + ROW_HEIGHT;
-      if (top < el.scrollTop) {
-        el.scrollTop = top;
+      if (top < el.scrollTop + HEADER_HEIGHT) {
+        el.scrollTop = Math.max(0, top - HEADER_HEIGHT);
       } else if (bottom > el.scrollTop + el.clientHeight) {
         el.scrollTop = bottom - el.clientHeight;
       }
@@ -247,6 +250,17 @@
     const target = event.target as HTMLElement;
     if (isInteractiveTarget(target)) return;
     app.openBlankContextMenu(event, paneId, tab);
+  }
+
+  /// 避免點擊列時 DOM 焦點落在列元素上：虛擬滾動會移除離開可視範圍的列，
+  /// 若焦點在該列上，列被移除後焦點會掉到 body，之後方向鍵就再也送不到清單。
+  function handleListMousedown(event: MouseEvent) {
+    app.activatePane(paneId);
+    const target = event.target as HTMLElement;
+    if (!target.closest(".row, .grid-cell")) return;
+    if (target.closest("input, textarea, .rename-input")) return;
+    event.preventDefault();
+    rootEl?.focus({ preventScroll: true });
   }
 
   function handleKeydown(event: KeyboardEvent) {
@@ -480,11 +494,12 @@
   class:active={isActive}
   class:is-grid={isGrid}
   class:drop-root={effectiveDropDir === tab.path}
+  bind:this={rootEl}
   role="listbox"
   aria-label={$t("list.ariaLabel")}
   tabindex="0"
   data-drop-dir={tab.path}
-  onmousedown={() => app.activatePane(paneId)}
+  onmousedown={handleListMousedown}
   onkeydown={handleKeydown}
   onclick={handleBlankClick}
   oncontextmenu={handleBlankContextMenu}
