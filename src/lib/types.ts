@@ -263,6 +263,8 @@ export type PaneTab = {
   loadSeq: number;
   /// 正在連線中的網路路徑（載入完成前 tab.path 仍是舊路徑）
   pendingNetworkPath?: string | null;
+  /// 正在載入的目標路徑（載入完成前 tab.path 仍是舊路徑）
+  pendingPath?: string | null;
 };
 
 export type Pane = {

@@ -110,6 +110,7 @@
     "noMatches": "No items match the filter",
     "noResults": "No matching items found",
     "loading": "Loading…",
+    "loadingFolder": "Loading {name}…",
     "connectingNetwork": "Connecting to network location…",
     "staleContent": "Showing previous contents",
     "truncated": "Too many items; showing the first 50,000",

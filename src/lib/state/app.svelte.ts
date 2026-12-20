@@ -681,6 +681,7 @@ class AppState {
       if (!opts.silent) tab.loading = true;
       tab.error = null;
       tab.pendingNetworkPath = null;
+      tab.pendingPath = null;
       let drives = this.drives;
       try {
         drives = await api.listDrives();
@@ -714,6 +715,7 @@ class AppState {
     if (!opts.silent || isNet) tab.loading = true;
     tab.error = null;
     tab.pendingNetworkPath = isNet ? target : null;
+    tab.pendingPath = opts.silent ? null : target;
     const directSftpAuth = sftpAuthorityOf(target);
     if (directSftpAuth && !(directSftpAuth in this.sessionPasswords)) {
       // 直接以網址列輸入 sftp:// 位址：先詢問帳號密碼（密碼可留空改用 SSH 金鑰）
@@ -731,10 +733,12 @@ class AppState {
       if (!mounted) {
         tab.loading = false;
         tab.pendingNetworkPath = null;
+        tab.pendingPath = null;
         return false;
       }
       target = mounted;
       tab.pendingNetworkPath = isNet ? target : null;
+      if (!opts.silent) tab.pendingPath = target;
     }
     try {
       let listing: DirListing;
@@ -763,16 +767,19 @@ class AppState {
           if (seq === tab.loadSeq) {
             tab.loading = false;
             tab.pendingNetworkPath = null;
+            tab.pendingPath = null;
           }
           return false;
         }
         if (seq !== tab.loadSeq) return false;
         target = mounted;
         tab.pendingNetworkPath = isNet ? target : null;
+        if (!opts.silent) tab.pendingPath = target;
         listing = await this.requestListing(target, isNet);
       }
       if (seq !== tab.loadSeq) return false;
       tab.pendingNetworkPath = null;
+      tab.pendingPath = null;
       if (isNet) this.markNetworkReachable(listing.path);
       this.commitListing(tab, listing, opts);
       return true;
@@ -780,6 +787,7 @@ class AppState {
       if (seq !== tab.loadSeq) return false;
       tab.loading = false;
       tab.pendingNetworkPath = null;
+      tab.pendingPath = null;
       if (isNet) {
         // 網路失效：保留 tab.listing（上次內容），只標記離線狀態並顯示橫幅
         tab.error = {
@@ -801,6 +809,7 @@ class AppState {
     tab.path = listing.path;
     tab.address = listing.path;
     tab.loading = false;
+    tab.pendingPath = null;
     if (!opts.silent) tab.search = null;
     if (!opts.keepSelection) {
       tab.selection = [];

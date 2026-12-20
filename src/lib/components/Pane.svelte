@@ -32,15 +32,45 @@
   let suppressTabClick = false;
   let pendingTabDrag: { x: number; y: number; tabId: string } | null = null;
   let draggingTabId: string | null = null;
+  let loadingVisible = $state(false);
+  let loadingTimer: ReturnType<typeof setTimeout> | null = null;
   const tab = $derived(app.getActiveTabByPane(pane));
+  // 載入中先顯示目標路徑，讓使用者知道正在切換到哪裡
+  const displayPath = $derived(tab ? (tab.pendingPath ?? tab.path) : "");
+  const loadingName = $derived.by(() => {
+    const target = tab?.pendingPath ?? tab?.path ?? "";
+    return basename(target) || target;
+  });
+  // 本地快速目錄不閃 loading，超過 140ms 才顯示遮罩
+  $effect(() => {
+    const loading = tab?.loading ?? false;
+    if (!loading) {
+      loadingVisible = false;
+      if (loadingTimer) {
+        clearTimeout(loadingTimer);
+        loadingTimer = null;
+      }
+      return;
+    }
+    loadingTimer = setTimeout(() => {
+      loadingTimer = null;
+      loadingVisible = true;
+    }, 140);
+    return () => {
+      if (loadingTimer) {
+        clearTimeout(loadingTimer);
+        loadingTimer = null;
+      }
+    };
+  });
   // Windows 路徑列最前面加上「電腦」，磁碟根目錄顯示磁碟區名稱（例如「Windows (C:)」）
   const crumbs = $derived.by(() => {
-    const current = tab;
-    if (!current) return [];
-    if (isComputerPath(current.path)) {
+    const targetPath = displayPath;
+    if (!targetPath) return [];
+    if (isComputerPath(targetPath)) {
       return [{ name: $t("sidebar.computer"), path: COMPUTER_PATH }];
     }
-    const segments = splitPath(current.path);
+    const segments = splitPath(targetPath);
     if (isWindowsOs() && segments.length > 0 && windowsDriveLetter(segments[0].path)) {
       const driveName = app.driveLabelForRootPath(segments[0].path);
       const named = segments.map((segment, index) =>
@@ -296,7 +326,7 @@
         <!-- svelte-ignore a11y_no_static_element_interactions -->
         <div
           class="address-bar"
-          title={isComputerPath(tab.path) ? $t("sidebar.computer") : tab.path}
+          title={isComputerPath(displayPath) ? $t("sidebar.computer") : displayPath}
           ondblclick={(event) => {
             const target = event.target as HTMLElement;
             if (target.closest("button")) return;
@@ -316,7 +346,7 @@
                 onclick={(event) => {
                   event.stopPropagation();
                   if (!isActive) app.activatePane(pane.id);
-                  if (segment.path !== tab.path) void app.navigate(tab, segment.path);
+                  if (segment.path !== displayPath) void app.navigate(tab, segment.path);
                 }}
               >
                 {segment.name}
@@ -476,7 +506,19 @@
       </div>
     {/if}
 
-    <FileList {tab} paneId={pane.id} {isActive} />
+    <div class="file-area">
+      <FileList {tab} paneId={pane.id} {isActive} />
+      {#if loadingVisible && tab.listing}
+        <div class="loading-overlay" role="status" aria-live="polite">
+          <div class="loading-card">
+            <span class="spinner"></span>
+            <span class="loading-text">
+              {$t("list.loadingFolder", { values: { name: loadingName } })}
+            </span>
+          </div>
+        </div>
+      {/if}
+    </div>
   {:else}
     <div class="empty-pane">{$t("common.loading")}</div>
   {/if}
@@ -787,6 +829,46 @@
     width: 24px;
     height: 24px;
     border-radius: 5px;
+  }
+
+  .file-area {
+    position: relative;
+    display: flex;
+    flex: 1;
+    min-height: 0;
+    flex-direction: column;
+  }
+
+  .loading-overlay {
+    position: absolute;
+    inset: 0;
+    z-index: 12;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: color-mix(in srgb, var(--bg-panel) 72%, transparent);
+    backdrop-filter: blur(1.5px);
+  }
+
+  .loading-card {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    max-width: min(360px, 85%);
+    padding: 10px 14px;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    background: var(--bg-elevated);
+    box-shadow: var(--shadow-md);
+    color: var(--text-muted);
+    font-size: 12.5px;
+  }
+
+  .loading-text {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .banner {

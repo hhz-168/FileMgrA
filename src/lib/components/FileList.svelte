@@ -5,7 +5,7 @@
   import { translateError } from "$lib/i18n";
   import { app } from "$lib/state/app.svelte";
   import type { ColumnKey, DirEntryInfo, PaneTab } from "$lib/types";
-  import { dirname, formatDate, formatSize, isComputerPath, isNetworkPath } from "$lib/utils";
+  import { basename, dirname, formatDate, formatSize, isComputerPath, isNetworkPath } from "$lib/utils";
   import FileTypeIcon from "./FileTypeIcon.svelte";
   import Icon from "./Icon.svelte";
   import RenameInput from "./RenameInput.svelte";
@@ -546,7 +546,17 @@
       {#if tab.loading && !tab.listing}
         <div class="state">
           <span class="spinner"></span>
-          <span>{isNetworkPath(tab.path) ? $t("list.connectingNetwork") : $t("list.loading")}</span>
+          <span>
+            {#if isNetworkPath(tab.path)}
+              {$t("list.connectingNetwork")}
+            {:else if tab.pendingPath}
+              {$t("list.loadingFolder", {
+                values: { name: basename(tab.pendingPath) || tab.pendingPath },
+              })}
+            {:else}
+              {$t("list.loading")}
+            {/if}
+          </span>
         </div>
       {:else if tab.error && !tab.listing}
         <div class="state error-state">
