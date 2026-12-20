@@ -9,7 +9,7 @@ use russh_sftp::client::error::Error as SftpClientError;
 use russh_sftp::protocol::{FileAttributes, OpenFlags, StatusCode};
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -308,6 +308,7 @@ impl SftpConn {
         remote: &str,
         cancel: &AtomicBool,
         local_path: &std::path::Path,
+        on_bytes: Option<&(dyn Fn(u64) + Send + Sync)>,
     ) -> AppResult<u64> {
         use std::io::Read;
         let mut local = std::fs::File::open(local_path)
@@ -368,6 +369,9 @@ impl SftpConn {
                 break;
             }
             total += n as u64;
+            if let Some(cb) = on_bytes {
+                cb(n as u64);
+            }
         }
         if upload_err.is_none() {
             if let Err(err) = writer.shutdown().await {
@@ -532,7 +536,7 @@ if [ ! -d "$dir" ]; then
   if [ -L "$dir" ] || [ -e "$dir" ]; then exit 20; else exit 44; fi
 fi
 if [ ! -r "$dir" ] || [ ! -x "$dir" ]; then exit 13; fi
-LC_ALL=C find "$dir" -mindepth 1 -maxdepth 1 -printf '%f\0%y\0'
+LC_ALL=C find "$dir" -mindepth 1 -maxdepth 1 -printf '%f\0%y\0%s\0'
 "#;
 
 const SHELL_DIR_STATS_SCRIPT: &str = r#"p=__PATH__
@@ -556,14 +560,76 @@ impl russh::client::Handler for SftpHandler {
 
 type SharedConn = Arc<tokio::sync::Mutex<SftpConn>>;
 
+/// 同一 SFTP 主機允許同時存在的連線數。
+/// 長時間的檔案傳輸只會佔用其中一條連線，另一個窗格仍可同時瀏覽目錄或預覽檔案。
+const MAX_CONNS_PER_HOST: usize = 4;
+
+struct ConnPool {
+    idle: Mutex<Vec<SharedConn>>,
+    permits: Arc<tokio::sync::Semaphore>,
+    connect_lock: tokio::sync::Mutex<()>,
+}
+
+impl ConnPool {
+    fn new() -> Self {
+        Self {
+            idle: Mutex::new(Vec::new()),
+            permits: Arc::new(tokio::sync::Semaphore::new(MAX_CONNS_PER_HOST)),
+            connect_lock: tokio::sync::Mutex::new(()),
+        }
+    }
+}
+
+/// 從連線池借出的一條 SFTP 連線；歸還時自動放回閒置清單。
+struct PooledConn {
+    conn: Option<SharedConn>,
+    pool: Arc<ConnPool>,
+    _permit: tokio::sync::OwnedSemaphorePermit,
+}
+
+impl std::ops::Deref for PooledConn {
+    type Target = SharedConn;
+
+    fn deref(&self) -> &Self::Target {
+        self.conn.as_ref().expect("pooled connection")
+    }
+}
+
+impl Drop for PooledConn {
+    fn drop(&mut self) {
+        if let Some(conn) = self.conn.take()
+            && let Ok(mut idle) = self.pool.idle.lock()
+        {
+            idle.push(conn);
+        }
+    }
+}
+
+async fn close_pool(pool: Arc<ConnPool>) {
+    let idle = {
+        let mut guard = match pool.idle.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        std::mem::take(&mut *guard)
+    };
+    for conn in idle {
+        let guard = conn.lock().await;
+        let _ = guard
+            .handle
+            .disconnect(russh::Disconnect::ByApplication, "", "")
+            .await;
+    }
+}
+
 fn targets() -> &'static Mutex<HashMap<String, SftpTarget>> {
     static TARGETS: OnceLock<Mutex<HashMap<String, SftpTarget>>> = OnceLock::new();
     TARGETS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn conns() -> &'static tokio::sync::Mutex<HashMap<String, SharedConn>> {
-    static CONNS: OnceLock<tokio::sync::Mutex<HashMap<String, SharedConn>>> = OnceLock::new();
-    CONNS.get_or_init(|| tokio::sync::Mutex::new(HashMap::new()))
+fn pools() -> &'static Mutex<HashMap<String, Arc<ConnPool>>> {
+    static POOLS: OnceLock<Mutex<HashMap<String, Arc<ConnPool>>>> = OnceLock::new();
+    POOLS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
 pub fn is_sftp_path(path: &str) -> bool {
@@ -1044,43 +1110,77 @@ async fn connect(target: &SftpTarget) -> AppResult<SftpConn> {
     })
 }
 
-async fn conn_for(key: &str) -> AppResult<SharedConn> {
-    if let Some(conn) = conns().lock().await.get(key).cloned() {
-        return Ok(conn);
+fn target_for_key(key: &str) -> AppResult<SftpTarget> {
+    if let Some(target) = targets().lock().unwrap().get(key).cloned() {
+        return Ok(target);
     }
-    let target = match targets().lock().unwrap().get(key).cloned() {
-        Some(target) => target,
-        None => {
-            // 直接輸入 sftp://user@host[:port]/path 時，尚未儲存成網路位置，
-            // 依 authority 自動建立預設目標（使用預設金鑰或後續提示密碼）。
-            let parts = parse_address(&format!("sftp://{key}/"), None)?;
-            let target = SftpTarget {
-                host: parts.host,
-                port: parts.port,
-                username: parts.username,
-                password: None,
-                auth_method: None,
-                key_path: None,
-            };
-            targets()
-                .lock()
-                .unwrap()
-                .insert(key.to_string(), target.clone());
-            target
-        }
+    // 直接輸入 sftp://user@host[:port]/path 時，尚未儲存成網路位置，
+    // 依 authority 自動建立預設目標（使用預設金鑰或後續提示密碼）。
+    let parts = parse_address(&format!("sftp://{key}/"), None)?;
+    let target = SftpTarget {
+        host: parts.host,
+        port: parts.port,
+        username: parts.username,
+        password: None,
+        auth_method: None,
+        key_path: None,
     };
-    let conn = connect(&target).await?;
-    let shared = Arc::new(tokio::sync::Mutex::new(conn));
-    conns()
+    targets()
         .lock()
+        .unwrap()
+        .insert(key.to_string(), target.clone());
+    Ok(target)
+}
+
+async fn conn_for(key: &str) -> AppResult<PooledConn> {
+    let pool = {
+        let mut map = pools().lock().unwrap();
+        map.entry(key.to_string())
+            .or_insert_with(|| Arc::new(ConnPool::new()))
+            .clone()
+    };
+    let permit = pool
+        .permits
+        .clone()
+        .acquire_owned()
         .await
-        .insert(key.to_string(), shared.clone());
-    Ok(shared)
+        .map_err(|_| AppError::new("TASK_ERROR", "SFTP connection pool closed"))?;
+    let idle_conn = { pool.idle.lock().unwrap().pop() };
+    if let Some(conn) = idle_conn {
+        return Ok(PooledConn {
+            conn: Some(conn),
+            pool,
+            _permit: permit,
+        });
+    }
+    // 首次建立連線時序列化握手，避免同一主機同時開啟多條重複連線
+    let connect_guard = pool.connect_lock.lock().await;
+    let idle_conn = { pool.idle.lock().unwrap().pop() };
+    if let Some(conn) = idle_conn {
+        drop(connect_guard);
+        return Ok(PooledConn {
+            conn: Some(conn),
+            pool,
+            _permit: permit,
+        });
+    }
+    let target = target_for_key(key)?;
+    let conn = connect(&target).await?;
+    drop(connect_guard);
+    let shared = Arc::new(tokio::sync::Mutex::new(conn));
+    Ok(PooledConn {
+        conn: Some(shared),
+        pool,
+        _permit: permit,
+    })
 }
 
 async fn invalidate_if_network(key: &str, err: &AppError) {
     if err.code == "NETWORK_OFFLINE" {
-        conns().lock().await.remove(key);
+        let removed = { pools().lock().unwrap().remove(key) };
+        if let Some(pool) = removed {
+            close_pool(pool).await;
+        }
     }
 }
 
@@ -1129,9 +1229,9 @@ pub fn unregister_location(location: &NetworkLocation) {
         return;
     };
     targets().lock().unwrap().remove(&key);
-    tauri::async_runtime::spawn(async move {
-        conns().lock().await.remove(&key);
-    });
+    if let Some(pool) = pools().lock().unwrap().remove(&key) {
+        tauri::async_runtime::spawn(close_pool(pool));
+    }
 }
 
 pub async fn mount(location: &NetworkLocation, password: Option<String>) -> AppResult<String> {
@@ -1165,15 +1265,12 @@ pub async fn mount(location: &NetworkLocation, password: Option<String>) -> AppR
     };
     targets().lock().unwrap().insert(key.clone(), target.clone());
 
-    // 先取代舊連線，重新連線時確保使用最新設定與密碼
-    conns().lock().await.remove(&key);
-    let conn = match connect(&target).await {
-        Ok(conn) => conn,
-        Err(err) => {
-            conns().lock().await.remove(&key);
-            return Err(err);
-        }
-    };
+    // 先關閉舊連線池，重新連線時確保使用最新設定與密碼
+    let old_pool = { pools().lock().unwrap().remove(&key) };
+    if let Some(pool) = old_pool {
+        close_pool(pool).await;
+    }
+    let conn = connect(&target).await?;
 
     // 驗證遠端路徑存在
     if let Some(sftp) = conn.sftp.as_ref() {
@@ -1192,22 +1289,21 @@ pub async fn mount(location: &NetworkLocation, password: Option<String>) -> AppR
         }
     }
 
-    conns()
+    let pool = Arc::new(ConnPool::new());
+    pool.idle
         .lock()
-        .await
-        .insert(key, Arc::new(tokio::sync::Mutex::new(conn)));
+        .unwrap()
+        .push(Arc::new(tokio::sync::Mutex::new(conn)));
+    pools().lock().unwrap().insert(key, pool);
     Ok(pseudo_path(&authority, &parts.remote))
 }
 
 pub async fn unmount(location: &NetworkLocation) -> AppResult<()> {
     let parts = parse_location(location)?;
     let key = parts.authority().to_lowercase();
-    if let Some(conn) = conns().lock().await.remove(&key) {
-        let guard = conn.lock().await;
-        let _ = guard
-            .handle
-            .disconnect(russh::Disconnect::ByApplication, "", "")
-            .await;
+    let removed = { pools().lock().unwrap().remove(&key) };
+    if let Some(pool) = removed {
+        close_pool(pool).await;
     }
     Ok(())
 }
@@ -1940,7 +2036,7 @@ pub async fn materialize_local(path: &str) -> AppResult<PathBuf> {
     let local_path = dir.join(name);
 
     let cancel = AtomicBool::new(false);
-    copy_sftp_file_to_local(path, &local_path, &cancel).await?;
+    copy_sftp_file_to_local(path, &local_path, &cancel, None).await?;
     Ok(local_path)
 }
 
@@ -2128,6 +2224,7 @@ pub async fn copy_sftp_file_to_local(
     remote_path: &str,
     local_path: &std::path::Path,
     cancel: &std::sync::atomic::AtomicBool,
+    on_bytes: Option<&(dyn Fn(u64) + Send + Sync)>,
 ) -> AppResult<u64> {
     let parsed = parse_path(remote_path)?;
     let conn = conn_for(&parsed.key).await?;
@@ -2141,7 +2238,11 @@ pub async fn copy_sftp_file_to_local(
                 .shell_download_to(&parsed.remote, cancel, |chunk| {
                     local
                         .write_all(chunk)
-                        .map_err(|err| AppError::from_io(&err, Some(local_path)))
+                        .map_err(|err| AppError::from_io(&err, Some(local_path)))?;
+                    if let Some(cb) = on_bytes {
+                        cb(chunk.len() as u64);
+                    }
+                    Ok(())
                 })
                 .await;
             if res.is_ok() {
@@ -2173,6 +2274,9 @@ pub async fn copy_sftp_file_to_local(
                 .write_all(&buf[..n])
                 .map_err(|err| AppError::from_io(&err, Some(local_path)))?;
             total += n as u64;
+            if let Some(cb) = on_bytes {
+                cb(n as u64);
+            }
         }
         local.flush().ok();
         let _ = remote.shutdown().await;
@@ -2190,6 +2294,7 @@ pub async fn copy_local_file_to_sftp(
     local_path: &std::path::Path,
     remote_path: &str,
     cancel: &std::sync::atomic::AtomicBool,
+    on_bytes: Option<&(dyn Fn(u64) + Send + Sync)>,
 ) -> AppResult<u64> {
     let parsed = parse_path(remote_path)?;
     let conn = conn_for(&parsed.key).await?;
@@ -2197,7 +2302,7 @@ pub async fn copy_local_file_to_sftp(
     let result: AppResult<u64> = async {
         if guard.is_scp() {
             return guard
-                .shell_upload_from(&parsed.remote, cancel, local_path)
+                .shell_upload_from(&parsed.remote, cancel, local_path, on_bytes)
                 .await;
         }
         let mut local = std::fs::File::open(local_path)
@@ -2228,6 +2333,9 @@ pub async fn copy_local_file_to_sftp(
                 .await
                 .map_err(map_io_error)?;
             total += n as u64;
+            if let Some(cb) = on_bytes {
+                cb(n as u64);
+            }
         }
         remote.flush().await.map_err(map_io_error)?;
         let _ = remote.shutdown().await;
@@ -2245,66 +2353,36 @@ pub async fn copy_sftp_file_to_sftp(
     src_path: &str,
     dest_path: &str,
     cancel: &std::sync::atomic::AtomicBool,
+    on_bytes: Option<&(dyn Fn(u64) + Send + Sync)>,
 ) -> AppResult<u64> {
     let src = parse_path(src_path)?;
     let dest = parse_path(dest_path)?;
-    let src_conn = conn_for(&src.key).await?;
-    let dest_conn = if src.key == dest.key {
-        src_conn.clone()
-    } else {
-        conn_for(&dest.key).await?
-    };
-    // Shell/SCP 模式：同伺服器直接 cp；跨伺服器則先下載到暫存檔再上傳。
     if src.key == dest.key {
-        let guard = src_conn.lock().await;
-        if guard.is_scp() {
-            check_cancel(cancel)?;
-            let size = guard
-                .shell_stat(&src.remote)
-                .await?
-                .map(|s| s.size)
-                .unwrap_or(0);
-            let out = guard
-                .shell_exec(&format!(
-                    "cp -- {} {}",
-                    sh_quote(&src.remote),
-                    sh_quote(&dest.remote)
-                ))
-                .await?;
-            out.into_ok()?;
-            check_cancel(cancel)?;
-            return Ok(size);
-        }
-    } else {
-        let src_scp = { src_conn.lock().await.is_scp() };
-        let dest_scp = { dest_conn.lock().await.is_scp() };
-        if src_scp || dest_scp {
-            check_cancel(cancel)?;
-            let nonce = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_nanos())
-                .unwrap_or(0);
-            let tmp = std::env::temp_dir().join(format!(
-                "filemgra-sftp-copy-{}-{}.tmp",
-                std::process::id(),
-                nonce
-            ));
-            let result = async {
-                copy_sftp_file_to_local(src_path, &tmp, cancel).await?;
-                copy_local_file_to_sftp(&tmp, dest_path, cancel).await
-            }
-            .await;
-            let _ = std::fs::remove_file(&tmp);
-            if let Err(err) = &result {
-                invalidate_if_network(&src.key, err).await;
-            }
-            return result;
-        }
-    }
-    if src.key == dest.key {
-        // 同一條連線：鎖一次即可避免死鎖
-        let guard = src_conn.lock().await;
+        let conn = conn_for(&src.key).await?;
+        let guard = conn.lock().await;
         let result: AppResult<u64> = async {
+            // Shell/SCP 模式：同伺服器直接 cp
+            if guard.is_scp() {
+                check_cancel(cancel)?;
+                let size = guard
+                    .shell_stat(&src.remote)
+                    .await?
+                    .map(|s| s.size)
+                    .unwrap_or(0);
+                let out = guard
+                    .shell_exec(&format!(
+                        "cp -- {} {}",
+                        sh_quote(&src.remote),
+                        sh_quote(&dest.remote)
+                    ))
+                    .await?;
+                out.into_ok()?;
+                check_cancel(cancel)?;
+                if let Some(cb) = on_bytes {
+                    cb(size);
+                }
+                return Ok(size);
+            }
             let mut reader = guard
                 .sftp_ref()
                 .open_with_flags(&src.remote, OpenFlags::READ)
@@ -2336,6 +2414,9 @@ pub async fn copy_sftp_file_to_sftp(
                     .await
                     .map_err(map_io_error)?;
                 total += n as u64;
+                if let Some(cb) = on_bytes {
+                    cb(n as u64);
+                }
             }
             writer.flush().await.map_err(map_io_error)?;
             let _ = writer.shutdown().await;
@@ -2344,67 +2425,127 @@ pub async fn copy_sftp_file_to_sftp(
         }
         .await;
         drop(guard);
+        drop(conn);
         if let Err(err) = &result {
             invalidate_if_network(&src.key, err).await;
         }
-        result
-    } else {
-        let src_guard = src_conn.lock().await;
-        let dest_guard = dest_conn.lock().await;
-        let result: AppResult<u64> = async {
-            let mut reader = src_guard
-                .sftp_ref()
-                .open_with_flags(&src.remote, OpenFlags::READ)
-                .await
-                .map_err(map_sftp_error)?;
-            let mut writer = dest_guard
-                .sftp_ref()
-                .open_with_flags(
-                    &dest.remote,
-                    OpenFlags::WRITE | OpenFlags::CREATE | OpenFlags::TRUNCATE,
-                )
-                .await
-                .map_err(map_sftp_error)?;
-            let mut buf = vec![0u8; 64 * 1024];
-            let mut total = 0u64;
-            loop {
-                if cancel.load(std::sync::atomic::Ordering::Relaxed) {
-                    return Err(AppError::new("CANCELLED", "cancelled"));
-                }
-                let n = reader
-                    .read(&mut buf)
-                    .await
-                    .map_err(map_io_error)?;
-                if n == 0 {
-                    break;
-                }
-                writer
-                    .write_all(&buf[..n])
-                    .await
-                    .map_err(map_io_error)?;
-                total += n as u64;
+        return result;
+    }
+
+    // 跨伺服器：先短暫確認是否為 Shell/SCP 模式（不長時間佔用連線池）
+    let src_scp = {
+        let conn = conn_for(&src.key).await?;
+        let guard = conn.lock().await;
+        guard.is_scp()
+    };
+    let dest_scp = {
+        let conn = conn_for(&dest.key).await?;
+        let guard = conn.lock().await;
+        guard.is_scp()
+    };
+    if src_scp || dest_scp {
+        // Shell/SCP 模式無法直接串流：先下載到本機暫存檔再上傳。
+        check_cancel(cancel)?;
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let tmp = std::env::temp_dir().join(format!(
+            "filemgra-sftp-copy-{}-{}.tmp",
+            std::process::id(),
+            nonce
+        ));
+        // 下載與上傳各會回報一次位元組，折算一半以符合單一檔案總大小
+        let scaled = |delta: u64| {
+            if let Some(cb) = on_bytes {
+                cb(delta / 2);
             }
-            writer.flush().await.map_err(map_io_error)?;
-            let _ = writer.shutdown().await;
-            let _ = reader.shutdown().await;
-            Ok(total)
+        };
+        let scaled_ref: Option<&(dyn Fn(u64) + Send + Sync)> = Some(&scaled);
+        let result = async {
+            copy_sftp_file_to_local(src_path, &tmp, cancel, scaled_ref).await?;
+            copy_local_file_to_sftp(&tmp, dest_path, cancel, scaled_ref).await
         }
         .await;
-        drop(dest_guard);
-        drop(src_guard);
+        let _ = std::fs::remove_file(&tmp);
         if let Err(err) = &result {
             invalidate_if_network(&src.key, err).await;
+            invalidate_if_network(&dest.key, err).await;
         }
-        result
+        return result;
     }
+
+    // 依 authority 排序取得兩條連線，避免雙向跨伺服器傳輸互相等待造成死鎖
+    let (src_conn, dest_conn) = if src.key < dest.key {
+        let a = conn_for(&src.key).await?;
+        let b = conn_for(&dest.key).await?;
+        (a, b)
+    } else {
+        let b = conn_for(&dest.key).await?;
+        let a = conn_for(&src.key).await?;
+        (a, b)
+    };
+    let src_guard = src_conn.lock().await;
+    let dest_guard = dest_conn.lock().await;
+    let result: AppResult<u64> = async {
+        let mut reader = src_guard
+            .sftp_ref()
+            .open_with_flags(&src.remote, OpenFlags::READ)
+            .await
+            .map_err(map_sftp_error)?;
+        let mut writer = dest_guard
+            .sftp_ref()
+            .open_with_flags(
+                &dest.remote,
+                OpenFlags::WRITE | OpenFlags::CREATE | OpenFlags::TRUNCATE,
+            )
+            .await
+            .map_err(map_sftp_error)?;
+        let mut buf = vec![0u8; 64 * 1024];
+        let mut total = 0u64;
+        loop {
+            if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                return Err(AppError::new("CANCELLED", "cancelled"));
+            }
+            let n = reader
+                .read(&mut buf)
+                .await
+                .map_err(map_io_error)?;
+            if n == 0 {
+                break;
+            }
+            writer
+                .write_all(&buf[..n])
+                .await
+                .map_err(map_io_error)?;
+            total += n as u64;
+            if let Some(cb) = on_bytes {
+                cb(n as u64);
+            }
+        }
+        writer.flush().await.map_err(map_io_error)?;
+        let _ = writer.shutdown().await;
+        let _ = reader.shutdown().await;
+        Ok(total)
+    }
+    .await;
+    drop(dest_guard);
+    drop(src_guard);
+    drop(dest_conn);
+    drop(src_conn);
+    if let Err(err) = &result {
+        invalidate_if_network(&src.key, err).await;
+        invalidate_if_network(&dest.key, err).await;
+    }
+    result
 }
 
-/// 列出遠端路徑下的子項目名稱與是否目錄
-pub async fn list_entries_raw(path: &str) -> AppResult<Vec<(String, bool, bool)>> {
+/// 列出遠端路徑下的子項目名稱、是否目錄、是否符號連結與大小
+pub async fn list_entries_raw(path: &str) -> AppResult<Vec<(String, bool, bool, u64)>> {
     let parsed = parse_path(path)?;
     let conn = conn_for(&parsed.key).await?;
     let guard = conn.lock().await;
-    let result: AppResult<Vec<(String, bool, bool)>> = async {
+    let result: AppResult<Vec<(String, bool, bool, u64)>> = async {
         if guard.is_scp() {
             let script =
                 SHELL_LIST_ENTRIES_SCRIPT.replace("__PATH__", &sh_quote(&parsed.remote));
@@ -2415,8 +2556,8 @@ pub async fn list_entries_raw(path: &str) -> AppResult<Vec<(String, bool, bool)>
             let raw = out.stdout;
             let parts: Vec<&[u8]> = raw.split(|&b| b == 0).collect();
             let mut out = Vec::new();
-            for chunk in parts.chunks_exact(2) {
-                if chunk[0].is_empty() && chunk[1].is_empty() {
+            for chunk in parts.chunks_exact(3) {
+                if chunk[0].is_empty() && chunk[1].is_empty() && chunk[2].is_empty() {
                     continue;
                 }
                 let name = String::from_utf8_lossy(chunk[0]).into_owned();
@@ -2424,7 +2565,11 @@ pub async fn list_entries_raw(path: &str) -> AppResult<Vec<(String, bool, bool)>
                     continue;
                 }
                 let kind = chunk[1].first().copied().unwrap_or(b'?');
-                out.push((name, kind == b'd', kind == b'l'));
+                let size = std::str::from_utf8(chunk[2])
+                    .ok()
+                    .and_then(|s| s.trim().parse::<u64>().ok())
+                    .unwrap_or(0);
+                out.push((name, kind == b'd', kind == b'l', size));
             }
             return Ok(out);
         }
@@ -2444,6 +2589,7 @@ pub async fn list_entries_raw(path: &str) -> AppResult<Vec<(String, bool, bool)>
                 name,
                 attrs.is_dir() && !attrs.is_symlink(),
                 attrs.is_symlink(),
+                attrs.size.unwrap_or(0),
             ));
         }
         Ok(out)
@@ -2635,22 +2781,317 @@ fn transfer_dest_inside_source(src: &str, dest: &str) -> bool {
     false
 }
 
+/// 暫存檔／暫存資料夾的完整路徑：與目標位於同一目錄（同一檔案系統），確保 rename 為原子操作。
+fn temp_sibling_path(dest: &str) -> AppResult<String> {
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let nonce = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let base = path_file_name(dest).unwrap_or_else(|| "item".to_string());
+    let short: String = base
+        .chars()
+        .take(48)
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || matches!(ch, '.' | '-' | '_') {
+                ch
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let name = format!(
+        ".filemgra-tmp-{}-{nanos}-{nonce}-{short}",
+        std::process::id()
+    );
+    if is_sftp_path(dest) {
+        let parsed = parse_path(dest)?;
+        let parent = parent_remote(&parsed.remote).unwrap_or_else(|| "/".to_string());
+        Ok(pseudo_path(&parsed.authority, &join_remote(&parent, &name)))
+    } else {
+        let dest_path = std::path::Path::new(dest);
+        let parent = dest_path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| std::path::Path::new("."));
+        Ok(parent.join(name).to_string_lossy().into_owned())
+    }
+}
+
+fn remove_local_path_quiet(path: &std::path::Path) {
+    if let Ok(meta) = std::fs::symlink_metadata(path) {
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            let _ = std::fs::remove_file(path);
+        } else {
+            let _ = std::fs::remove_dir_all(path);
+        }
+    }
+}
+
+fn replace_local_from_temp(temp: &str, dest: &str) -> AppResult<()> {
+    let temp_p = std::path::Path::new(temp);
+    let dest_p = std::path::Path::new(dest);
+    match std::fs::rename(temp_p, dest_p) {
+        Ok(()) => Ok(()),
+        Err(first_err) => {
+            let Ok(dest_meta) = std::fs::symlink_metadata(dest_p) else {
+                // 目標不存在，代表不是「覆蓋」造成的失敗，清掉暫存檔即可
+                remove_local_path_quiet(temp_p);
+                return Err(AppError::from_io(&first_err, Some(temp_p)));
+            };
+            let removed = if dest_meta.file_type().is_symlink() || !dest_meta.is_dir() {
+                std::fs::remove_file(dest_p)
+            } else {
+                std::fs::remove_dir_all(dest_p)
+            };
+            if let Err(err) = removed {
+                return Err(AppError::from_io(&err, Some(dest_p)));
+            }
+            // Windows 的 rename 不允許覆蓋既有檔，移除後再改名一次
+            std::fs::rename(temp_p, dest_p).map_err(|err| AppError::from_io(&err, Some(temp_p)))
+        }
+    }
+}
+
+async fn replace_remote_from_temp(temp: &str, dest: &str) -> AppResult<()> {
+    let temp_p = parse_path(temp)?;
+    let dest_p = parse_path(dest)?;
+    if temp_p.key != dest_p.key {
+        return Err(AppError::new(
+            "INVALID_PATH",
+            "temporary path is not on the same server as destination",
+        ));
+    }
+    let first: AppResult<()> = async {
+        let conn = conn_for(&temp_p.key).await?;
+        let guard = conn.lock().await;
+        if guard.is_scp() {
+            let out = guard
+                .shell_exec(&format!(
+                    "mv -f -- {} {}",
+                    sh_quote(&temp_p.remote),
+                    sh_quote(&dest_p.remote)
+                ))
+                .await?;
+            return out.into_ok().map(|_| ());
+        }
+        guard
+            .sftp_ref()
+            .rename(&temp_p.remote, &dest_p.remote)
+            .await
+            .map_err(map_sftp_error)
+    }
+    .await;
+    match first {
+        Ok(()) => Ok(()),
+        Err(err) => {
+            if err.code == "NETWORK_OFFLINE" {
+                invalidate_if_network(&temp_p.key, &err).await;
+                return Err(err);
+            }
+            // 只有「伺服器拒絕 rename 覆蓋」這類錯誤才嘗試先移除目標再改名；
+            // 權限不足、路徑錯誤等情況必須保留原有目標不動。
+            if !matches!(err.code.as_str(), "IO_ERROR" | "ALREADY_EXISTS") {
+                let _ = transfer_remove_dest(temp).await;
+                return Err(err);
+            }
+            // 部分 SFTP 伺服器（尤其 Windows）的 rename 不允許覆蓋既有目標：
+            // 先移除舊目標再嘗試改名；若目標其實不存在，清掉暫存檔後回傳原錯誤。
+            let dest_exists = remote_exists(dest).await.unwrap_or(false);
+            if !dest_exists {
+                let _ = transfer_remove_dest(temp).await;
+                return Err(err);
+            }
+            remove_any(dest).await?;
+            rename_remote(temp, dest).await
+        }
+    }
+}
+
+async fn replace_dest_with_temp(temp: &str, dest: &str) -> AppResult<()> {
+    if is_sftp_path(dest) && is_sftp_path(temp) {
+        replace_remote_from_temp(temp, dest).await
+    } else if !is_sftp_path(dest) && !is_sftp_path(temp) {
+        replace_local_from_temp(temp, dest)
+    } else {
+        Err(AppError::new(
+            "INVALID_INPUT",
+            "temporary path must be beside destination",
+        ))
+    }
+}
+
+/// 同 SFTP 位置的搬移覆蓋：先嘗試直接 rename（多數伺服器為原子替換），
+/// 若伺服器不支援覆蓋才退回先移除目標再改名。
+async fn rename_remote_replace(from: &str, to: &str) -> AppResult<()> {
+    match rename_remote(from, to).await {
+        Ok(()) => Ok(()),
+        Err(err) => {
+            if !matches!(err.code.as_str(), "IO_ERROR" | "ALREADY_EXISTS") {
+                return Err(err);
+            }
+            if remote_exists(to).await.unwrap_or(false) {
+                remove_any(to).await?;
+                rename_remote(from, to).await
+            } else {
+                Err(err)
+            }
+        }
+    }
+}
+
+struct TransferTracker {
+    app: tauri::AppHandle,
+    op_id: String,
+    kind: &'static str,
+    total: u64,
+    current: AtomicU64,
+    bytes_done: AtomicU64,
+    bytes_total: u64,
+    last_emit: Mutex<std::time::Instant>,
+}
+
+impl TransferTracker {
+    fn emit(&self, current_file: &str, done: bool, force: bool) {
+        use crate::models::OpProgress;
+        use tauri::Emitter;
+        if !force && !done {
+            let mut last = self.last_emit.lock().unwrap();
+            if last.elapsed().as_millis() < 80 {
+                return;
+            }
+            *last = std::time::Instant::now();
+        }
+        let _ = self.app.emit(
+            "op-progress",
+            OpProgress {
+                op_id: self.op_id.clone(),
+                kind: self.kind.to_string(),
+                current: self.current.load(Ordering::Relaxed),
+                total: self.total,
+                current_file: current_file.to_string(),
+                bytes_done: self.bytes_done.load(Ordering::Relaxed),
+                bytes_total: self.bytes_total,
+                done,
+            },
+        );
+    }
+
+    fn add_bytes(&self, delta: u64, current_file: &str) {
+        if delta == 0 {
+            return;
+        }
+        self.bytes_done.fetch_add(delta, Ordering::Relaxed);
+        self.emit(current_file, false, false);
+    }
+}
+
+/// 計算來源檔案／資料夾的總位元組數，用於真實傳輸進度。
+/// 遞迴失敗時略過該項目（進度條退化為檔案數進度），不影響實際傳輸。
+async fn calc_source_bytes(path: &str, cancel: &AtomicBool) -> AppResult<u64> {
+    if cancel.load(Ordering::Relaxed) {
+        return Ok(0);
+    }
+    if is_sftp_path(path) {
+        let Some(is_dir) = source_is_dir(path).await? else {
+            return Ok(0);
+        };
+        if !is_dir {
+            return Ok(remote_size(path).await.unwrap_or(0));
+        }
+        let mut stack = vec![path.to_string()];
+        let mut total = 0u64;
+        while let Some(dir) = stack.pop() {
+            if cancel.load(Ordering::Relaxed) {
+                break;
+            }
+            let Ok(entries) = list_entries_raw(&dir).await else {
+                continue;
+            };
+            for (name, is_dir, is_symlink, size) in entries {
+                if cancel.load(Ordering::Relaxed) {
+                    break;
+                }
+                if is_symlink {
+                    continue;
+                }
+                if is_dir {
+                    if let Some(child) = join_pseudo(&dir, &name) {
+                        stack.push(child);
+                    }
+                } else {
+                    total = total.saturating_add(size);
+                }
+            }
+        }
+        return Ok(total);
+    }
+    let p = std::path::Path::new(path);
+    let Ok(meta) = std::fs::symlink_metadata(p) else {
+        return Ok(0);
+    };
+    if meta.file_type().is_symlink() {
+        return Ok(std::fs::metadata(p)
+            .map(|m| if m.is_dir() { 0 } else { m.len() })
+            .unwrap_or(0));
+    }
+    if meta.is_file() {
+        return Ok(meta.len());
+    }
+    if !meta.is_dir() {
+        return Ok(0);
+    }
+    let mut stack = vec![p.to_path_buf()];
+    let mut total = 0u64;
+    while let Some(dir) = stack.pop() {
+        if cancel.load(Ordering::Relaxed) {
+            break;
+        }
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            if cancel.load(Ordering::Relaxed) {
+                break;
+            }
+            let child = entry.path();
+            let Ok(meta) = std::fs::symlink_metadata(&child) else {
+                continue;
+            };
+            if meta.file_type().is_symlink() {
+                continue;
+            }
+            if meta.is_dir() {
+                stack.push(child);
+            } else if meta.is_file() {
+                total = total.saturating_add(meta.len());
+            }
+        }
+    }
+    Ok(total)
+}
+
 async fn copy_transfer_file(
     src: &str,
     dst: &str,
     cancel: &std::sync::atomic::AtomicBool,
+    on_bytes: Option<&(dyn Fn(u64) + Send + Sync)>,
 ) -> AppResult<u64> {
     match (is_sftp_path(src), is_sftp_path(dst)) {
-        (true, true) => copy_sftp_file_to_sftp(src, dst, cancel).await,
+        (true, true) => copy_sftp_file_to_sftp(src, dst, cancel, on_bytes).await,
         (true, false) => {
-            copy_sftp_file_to_local(src, std::path::Path::new(dst), cancel).await
+            copy_sftp_file_to_local(src, std::path::Path::new(dst), cancel, on_bytes).await
         }
         (false, true) => {
-            copy_local_file_to_sftp(std::path::Path::new(src), dst, cancel).await
+            copy_local_file_to_sftp(std::path::Path::new(src), dst, cancel, on_bytes).await
         }
         (false, false) => {
             let bytes = std::fs::copy(src, dst)
                 .map_err(|err| AppError::from_io(&err, Some(std::path::Path::new(src))))?;
+            if let Some(cb) = on_bytes {
+                cb(bytes);
+            }
             Ok(bytes)
         }
     }
@@ -2669,6 +3110,7 @@ async fn copy_transfer_dir(
     src: &str,
     dst: &str,
     cancel: &std::sync::atomic::AtomicBool,
+    on_bytes: Option<&(dyn Fn(u64) + Send + Sync)>,
 ) -> AppResult<()> {
     check_cancel(cancel)?;
     ensure_transfer_dir(dst).await?;
@@ -2677,7 +3119,7 @@ async fn copy_transfer_dir(
         while let Some((cur_src, cur_dst)) = stack.pop() {
             check_cancel(cancel)?;
             let entries = list_entries_raw(&cur_src).await?;
-            for (name, is_dir, is_symlink) in entries {
+            for (name, is_dir, is_symlink, _size) in entries {
                 check_cancel(cancel)?;
                 if is_symlink {
                     continue;
@@ -2689,7 +3131,7 @@ async fn copy_transfer_dir(
                     ensure_transfer_dir(&child_dst).await?;
                     stack.push((child_src, child_dst));
                 } else {
-                    copy_transfer_file(&child_src, &child_dst, cancel).await?;
+                    copy_transfer_file(&child_src, &child_dst, cancel, on_bytes).await?;
                 }
             }
         }
@@ -2717,7 +3159,8 @@ async fn copy_transfer_dir(
                 ensure_transfer_dir(&child_dst).await?;
                 stack.push((child_src, child_dst));
             } else {
-                copy_transfer_file(&child_src.to_string_lossy(), &child_dst, cancel).await?;
+                copy_transfer_file(&child_src.to_string_lossy(), &child_dst, cancel, on_bytes)
+                    .await?;
             }
         }
     }
@@ -2729,11 +3172,12 @@ async fn copy_transfer_entry(
     dst: &str,
     is_dir: bool,
     cancel: &std::sync::atomic::AtomicBool,
+    on_bytes: Option<&(dyn Fn(u64) + Send + Sync)>,
 ) -> AppResult<()> {
     if is_dir {
-        copy_transfer_dir(src, dst, cancel).await
+        copy_transfer_dir(src, dst, cancel, on_bytes).await
     } else {
-        copy_transfer_file(src, dst, cancel).await.map(|_| ())
+        copy_transfer_file(src, dst, cancel, on_bytes).await.map(|_| ())
     }
 }
 
@@ -2762,41 +3206,47 @@ pub async fn transfer(
     dest_dir: String,
     policy: String,
 ) -> AppResult<OpResult> {
-    use crate::models::{Failure, OpProgress, OpResult};
-    use tauri::Emitter;
+    use crate::models::{Failure, OpResult};
 
-    let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let cancel = Arc::new(AtomicBool::new(false));
     cancels
         .lock()
         .unwrap()
         .insert(op_id.clone(), cancel.clone());
 
     let total = sources.len() as u64;
-    let emit = |current: u64, current_file: &str, done: bool| {
-        let _ = app.emit(
-            "op-progress",
-            OpProgress {
-                op_id: op_id.clone(),
-                kind: kind.to_string(),
-                current,
-                total,
-                current_file: current_file.to_string(),
-                bytes_done: 0,
-                bytes_total: 0,
-                done,
-            },
+    let mut bytes_total = 0u64;
+    for source in &sources {
+        if cancel.load(Ordering::Relaxed) {
+            break;
+        }
+        bytes_total = bytes_total.saturating_add(
+            calc_source_bytes(source, &cancel).await.unwrap_or(0),
         );
+    }
+    let tracker = TransferTracker {
+        app,
+        op_id: op_id.clone(),
+        kind,
+        total,
+        current: AtomicU64::new(0),
+        bytes_done: AtomicU64::new(0),
+        bytes_total,
+        last_emit: Mutex::new(std::time::Instant::now()),
     };
 
     let mut result = OpResult::default();
     let mut current = 0u64;
     for source in &sources {
-        if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+        if cancel.load(Ordering::Relaxed) {
             result.cancelled = true;
             break;
         }
         current += 1;
-        emit(current, source, false);
+        tracker.current.store(current, Ordering::Relaxed);
+        tracker.emit(source, false, true);
+        let progress_cb = |delta: u64| tracker.add_bytes(delta, source);
+        let progress_ref: Option<&(dyn Fn(u64) + Send + Sync)> = Some(&progress_cb);
 
         let outcome: AppResult<Option<String>> = async {
             let Some(name) = path_file_name(source) else {
@@ -2814,6 +3264,7 @@ pub async fn transfer(
             let mut chosen = unique_transfer_name(&name, is_dir, 0);
             let mut dest_path = join_dest_path(&dest_dir, &chosen)?;
             let exists = transfer_dest_exists(&dest_path).await?;
+            let mut overwrite = false;
             if exists {
                 match policy.as_str() {
                     "skip" => {
@@ -2828,7 +3279,7 @@ pub async fn transfer(
                                 "cannot overwrite a folder that contains the source",
                             ));
                         }
-                        transfer_remove_dest(&dest_path).await?;
+                        overwrite = true;
                     }
                     _ => {
                         let mut index = 1u32;
@@ -2856,12 +3307,37 @@ pub async fn transfer(
                 if let (Ok(sp), Ok(dp)) = (parse_path(source), parse_path(&dest_path))
                     && sp.key == dp.key
                 {
-                    rename_remote(source, &dest_path).await?;
+                    if overwrite {
+                        rename_remote_replace(source, &dest_path).await?;
+                    } else {
+                        rename_remote(source, &dest_path).await?;
+                    }
                     return Ok(Some(dest_path));
                 }
             }
 
-            copy_transfer_entry(source, &dest_path, is_dir, &cancel).await?;
+            if overwrite {
+                // 原子覆蓋：先完整寫入同目錄暫存檔／暫存資料夾，成功後才 rename 取代目標。
+                // 中途取消或斷線時只會刪除暫存項目，原有目標檔保持不變。
+                let temp_path = temp_sibling_path(&dest_path)?;
+                if let Err(err) =
+                    copy_transfer_entry(source, &temp_path, is_dir, &cancel, progress_ref).await
+                {
+                    let _ = transfer_remove_dest(&temp_path).await;
+                    return Err(err);
+                }
+                if let Err(err) = replace_dest_with_temp(&temp_path, &dest_path).await {
+                    // replace_dest_with_temp 在確保目標未被更動時才會自行清除暫存檔，
+                    // 這裡不再刪除暫存檔，避免在 rare fallback 失敗時同時失去新舊內容。
+                    return Err(err);
+                }
+            } else if let Err(err) =
+                copy_transfer_entry(source, &dest_path, is_dir, &cancel, progress_ref).await
+            {
+                // 新建立的目的地（非覆蓋）在失敗或取消時不留下殘缺檔案
+                let _ = transfer_remove_dest(&dest_path).await;
+                return Err(err);
+            }
             if kind == "move" {
                 remove_transfer_source(source).await?;
             }
@@ -2887,7 +3363,7 @@ pub async fn transfer(
         }
     }
 
-    emit(if result.cancelled { current } else { total }, "", true);
+    tracker.emit("", true, true);
     cancels.lock().unwrap().remove(&op_id);
     Ok(result)
 }

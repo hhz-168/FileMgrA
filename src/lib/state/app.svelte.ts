@@ -209,6 +209,11 @@ function layoutCount(layout: LayoutPreset): number {
 
 export const ALL_LAYOUTS: LayoutPreset[] = ["1", "2v", "2h", "3v", "4v", "4grid"];
 
+/// 重新啟動時每個窗格最多還原的分頁數，避免異常設定造成啟動負擔
+const MAX_RESTORED_TABS_PER_PANE = 24;
+/// 每個分頁最多還原的瀏覽歷史長度
+const MAX_RESTORED_TAB_HISTORY = 200;
+
 /// 一般目錄檢視可勾選的欄位（"dir" 為進階搜尋限定，不在此清單）
 export const ALL_COLUMNS: ColumnKey[] = ["name", "size", "modified", "type"];
 
@@ -493,12 +498,79 @@ class AppState {
     }
     if (!home) home = "/";
 
+    const savedPanes = Array.isArray(saved.panes) ? (saved.panes as unknown[]) : [];
     this.panes = Array.from({ length: 4 }, (_, index) => {
-      const path = savedPaths[index] || home;
-      const tab = this.createTab(path);
-      return { id: `pane-${index + 1}`, tabs: [tab], activeTabId: tab.id };
+      const tabs: PaneTab[] = [];
+      const rawPane = savedPanes[index];
+      const rawTabs =
+        rawPane && typeof rawPane === "object" && Array.isArray((rawPane as { tabs?: unknown }).tabs)
+          ? ((rawPane as { tabs: unknown[] }).tabs)
+          : [];
+      for (const rawTab of rawTabs) {
+        const rawPath =
+          typeof rawTab === "string"
+            ? rawTab
+            : rawTab &&
+                typeof rawTab === "object" &&
+                typeof (rawTab as { path?: unknown }).path === "string"
+              ? (rawTab as { path: string }).path
+              : "";
+        if (!rawPath.trim()) continue;
+        const tab = this.createTab(rawPath);
+        if (rawTab && typeof rawTab === "object") {
+          const data = rawTab as Record<string, unknown>;
+          if (
+            data.sortKey === "name" ||
+            data.sortKey === "size" ||
+            data.sortKey === "modified" ||
+            data.sortKey === "type"
+          ) {
+            tab.sortKey = data.sortKey;
+          }
+          if (data.sortDir === "asc" || data.sortDir === "desc") tab.sortDir = data.sortDir;
+          if (Array.isArray(data.history)) {
+            const rawHistory = (data.history as unknown[]).filter(
+              (item): item is string => typeof item === "string" && item.trim().length > 0
+            );
+            const offset = Math.max(0, rawHistory.length - MAX_RESTORED_TAB_HISTORY);
+            const fullHistory = rawHistory.slice(offset);
+            const rawIndex =
+              typeof data.historyIndex === "number" && Number.isFinite(data.historyIndex)
+                ? Math.trunc(data.historyIndex) - offset
+                : -1;
+            if (
+              fullHistory.length > 0 &&
+              rawIndex >= 0 &&
+              rawIndex < fullHistory.length &&
+              fullHistory[rawIndex] === rawPath
+            ) {
+              tab.history = fullHistory;
+              tab.historyIndex = rawIndex;
+            }
+          }
+        }
+        tabs.push(tab);
+        if (tabs.length >= MAX_RESTORED_TABS_PER_PANE) break;
+      }
+      if (tabs.length === 0) {
+        const path = savedPaths[index] || home;
+        tabs.push(this.createTab(path));
+      }
+      const rawActive =
+        rawPane &&
+        typeof rawPane === "object" &&
+        typeof (rawPane as { activeIndex?: unknown }).activeIndex === "number"
+          ? Math.trunc((rawPane as { activeIndex: number }).activeIndex)
+          : 0;
+      const activeIndex = Math.max(0, Math.min(tabs.length - 1, rawActive));
+      return { id: `pane-${index + 1}`, tabs, activeTabId: tabs[activeIndex].id };
     });
-    this.activePaneId = "pane-1";
+    const visibleCount = layoutCount(this.layout);
+    const savedActivePane =
+      typeof saved.activePane === "number" && Number.isFinite(saved.activePane)
+        ? Math.trunc(saved.activePane)
+        : 0;
+    this.activePaneId = `pane-${Math.max(0, Math.min(visibleCount - 1, savedActivePane)) + 1}`;
 
     const [launchers, networks] = await Promise.all([
       api.listLaunchers().catch(() => [] as Launcher[]),
@@ -675,7 +747,9 @@ class AppState {
   private async ensurePaneLoaded(pane: Pane) {
     const tab = this.getActiveTabByPane(pane);
     if (tab && !tab.listing && !tab.loading) {
-      await this.loadTab(tab, tab.path, { history: "initial" });
+      await this.loadTab(tab, tab.path, {
+        history: tab.history.length > 0 ? "none" : "initial",
+      });
     }
   }
 
@@ -1014,6 +1088,7 @@ class AppState {
       if (this.editingAddress) this.setEditingAddress(false);
       this.activePaneId = paneId;
       this.updateDiskSpace();
+      this.saveSoon();
     }
   }
 
@@ -1891,7 +1966,9 @@ class AppState {
     this.activatePane(paneId);
     const tab = this.getActiveTabByPane(pane);
     if (tab && !tab.listing && !tab.loading) {
-      await this.loadTab(tab, tab.path, { history: "initial" });
+      await this.loadTab(tab, tab.path, {
+        history: tab.history.length > 0 ? "none" : "initial",
+      });
     }
     this.syncWatchers();
     this.updateDiskSpace();
@@ -3150,6 +3227,27 @@ class AppState {
       previewPanelSize: this.previewPanelSize,
       layoutSizing: this.layoutSizing,
       openWithDefaults: this.openWithDefaults,
+      panes: this.panes.map((pane) => {
+        const activeIndex = Math.max(
+          0,
+          pane.tabs.findIndex((tab) => tab.id === pane.activeTabId)
+        );
+        return {
+          activeIndex,
+          tabs: pane.tabs.map((tab) => ({
+            path: tab.pendingPath ?? tab.path,
+            sortKey: tab.sortKey,
+            sortDir: tab.sortDir,
+            history: [...tab.history],
+            historyIndex: tab.historyIndex,
+          })),
+        };
+      }),
+      activePane: Math.max(
+        0,
+        this.visiblePanes().findIndex((pane) => pane.id === this.activePaneId)
+      ),
+      // 保留舊版欄位，方便降級回舊版本時仍能還原各窗格作用中的分頁
       panePaths: this.panes.map((pane) => this.getActiveTabByPane(pane)?.path ?? ""),
     };
     try {
