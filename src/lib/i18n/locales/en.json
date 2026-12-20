@@ -163,7 +163,9 @@
   },
   "dialog": {
     "newFolderTitle": "New Folder",
+    "newFolderDefault": "New Folder",
     "newFileTitle": "New File",
+    "newFileDefault": "New File.txt",
     "newFilePlaceholder": "Enter a file name (e.g. notes.txt)",
     "renameTitle": "Rename",
     "namePlaceholder": "Enter a name",

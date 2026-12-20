@@ -163,7 +163,9 @@
   },
   "dialog": {
     "newFolderTitle": "新增資料夾",
+    "newFolderDefault": "新增資料夾",
     "newFileTitle": "新增檔案",
+    "newFileDefault": "新增檔案.txt",
     "newFilePlaceholder": "輸入檔案名稱（例如 notes.txt）",
     "renameTitle": "重新命名",
     "namePlaceholder": "輸入名稱",

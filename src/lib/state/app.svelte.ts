@@ -1590,6 +1590,22 @@ class AppState {
     }
   }
 
+  /// 預設名稱若與現有項目重複，就在主檔名後加上 (2)、(3)…（與系統檔案總管一致）
+  private uniqueDefaultName(tab: PaneTab, name: string, keepExtension: boolean): string {
+    const taken = new Set((tab.listing?.entries ?? []).map((entry) => entry.name.toLowerCase()));
+    if (!taken.has(name.toLowerCase())) return name;
+    const dot = keepExtension ? name.lastIndexOf(".") : -1;
+    const base = dot > 0 ? name.slice(0, dot) : name;
+    const ext = dot > 0 ? name.slice(dot) : "";
+    let n = 2;
+    let candidate = `${base} (${n})${ext}`;
+    while (taken.has(candidate.toLowerCase())) {
+      n += 1;
+      candidate = `${base} (${n})${ext}`;
+    }
+    return candidate;
+  }
+
   async newFolder(paneId: string) {
     const tab = this.getActiveTab(paneId);
     if (!tab) return;
@@ -1597,7 +1613,7 @@ class AppState {
     if (this.blockIfOffline(tab.path)) return;
     const name = await this.prompt({
       title: t("dialog.newFolderTitle"),
-      initial: "",
+      initial: this.uniqueDefaultName(tab, t("dialog.newFolderDefault"), false),
       placeholder: t("dialog.namePlaceholder"),
       confirmLabel: t("common.ok"),
     });
@@ -1625,7 +1641,7 @@ class AppState {
     if (this.blockIfOffline(tab.path)) return;
     const name = await this.prompt({
       title: t("dialog.newFileTitle"),
-      initial: "",
+      initial: this.uniqueDefaultName(tab, t("dialog.newFileDefault"), true),
       placeholder: t("dialog.newFilePlaceholder"),
       confirmLabel: t("common.ok"),
     });
