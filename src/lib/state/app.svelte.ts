@@ -47,13 +47,17 @@ import type {
   Operation,
 } from "$lib/types";
 import {
+  COMPUTER_PATH,
   basename,
   dirname,
+  isComputerPath,
   isNetworkPath,
   isPackageEntry,
   isPathUnder,
+  isWindowsOs,
   networkRoot,
   sortEntries,
+  windowsDriveLetter,
 } from "$lib/utils";
 
 const t = (key: string, values?: TranslationValues): string => {
@@ -169,8 +173,7 @@ function isMac(): boolean {
 }
 
 function isWindows(): boolean {
-  if (typeof navigator === "undefined") return false;
-  return /Win/i.test(navigator.platform || "") || /Windows/i.test(navigator.userAgent || "");
+  return isWindowsOs();
 }
 
 /// 是否支援 POSIX 權限變更：SFTP／SCP 一律支援（含 Windows 連遠端），
@@ -647,6 +650,21 @@ class AppState {
     return null;
   }
 
+  /// Windows 磁碟顯示名稱：`Windows (C:)`、`新增磁碟區 (D:)`；其它平台維持原名
+  driveLabel(drive: DriveInfo): string {
+    const letter = windowsDriveLetter(drive.path);
+    if (!letter) return drive.name || drive.path;
+    const label = drive.name.trim() || t("sidebar.localDisk");
+    return `${label} (${letter}:)`;
+  }
+
+  driveLabelForRootPath(path: string): string | null {
+    const letter = windowsDriveLetter(path);
+    if (!letter) return null;
+    const drive = this.drives.find((item) => windowsDriveLetter(item.path) === letter);
+    return drive ? this.driveLabel(drive) : `${letter}:`;
+  }
+
   private async ensurePaneLoaded(pane: Pane) {
     const tab = this.getActiveTabByPane(pane);
     if (tab && !tab.listing && !tab.loading) {
@@ -659,6 +677,38 @@ class AppState {
     let target = path.trim();
     if (!target) return false;
     const seq = ++tab.loadSeq;
+    if (isComputerPath(target)) {
+      if (!opts.silent) tab.loading = true;
+      tab.error = null;
+      tab.pendingNetworkPath = null;
+      let drives = this.drives;
+      try {
+        drives = await api.listDrives();
+        this.drives = drives;
+      } catch {
+        // 沿用既有磁碟清單
+      }
+      if (seq !== tab.loadSeq) return false;
+      const listing: DirListing = {
+        path: COMPUTER_PATH,
+        parent: null,
+        entries: [...drives]
+          .sort((a, b) => a.path.localeCompare(b.path))
+          .map((drive) => ({
+            name: this.driveLabel(drive),
+            path: drive.path,
+            isDir: true,
+            isSymlink: false,
+            isHidden: false,
+            size: drive.totalSpace,
+            modified: null,
+            extension: null,
+          })),
+        truncated: false,
+      };
+      this.commitListing(tab, listing, opts);
+      return true;
+    }
     const isNet = isNetworkPath(target);
     // 網路位置即使靜默重新整理也要顯示「正在連線」狀態，讓使用者知道正在等待
     if (!opts.silent || isNet) tab.loading = true;
@@ -724,35 +774,7 @@ class AppState {
       if (seq !== tab.loadSeq) return false;
       tab.pendingNetworkPath = null;
       if (isNet) this.markNetworkReachable(listing.path);
-      tab.listing = listing;
-      tab.path = listing.path;
-      tab.address = listing.path;
-      tab.loading = false;
-      if (!opts.silent) tab.search = null;
-      if (!opts.keepSelection) {
-        tab.selection = [];
-        tab.focusPath = null;
-        tab.anchorPath = null;
-      } else {
-        const valid = new Set(listing.entries.map((entry) => entry.path));
-        tab.selection = tab.selection.filter((p) => valid.has(p));
-        if (tab.focusPath && !valid.has(tab.focusPath)) tab.focusPath = null;
-        if (tab.anchorPath && !valid.has(tab.anchorPath)) tab.anchorPath = null;
-      }
-      if (!opts.silent) tab.filter = "";
-      const mode = opts.history ?? "push";
-      if (mode === "initial" || tab.history.length === 0) {
-        tab.history = [listing.path];
-        tab.historyIndex = 0;
-      } else if (mode === "push") {
-        const current = tab.history[tab.historyIndex];
-        if (current !== listing.path) {
-          tab.history = tab.history.slice(0, tab.historyIndex + 1);
-          tab.history.push(listing.path);
-          tab.historyIndex = tab.history.length - 1;
-        }
-      }
-      if (!opts.silent) this.onTabChanged();
+      this.commitListing(tab, listing, opts);
       return true;
     } catch (err) {
       if (seq !== tab.loadSeq) return false;
@@ -771,6 +793,39 @@ class AppState {
       }
       return false;
     }
+  }
+
+  /// 套用已載入的清單：更新路徑、選取、歷史與側邊欄監控
+  private commitListing(tab: PaneTab, listing: DirListing, opts: LoadOpts) {
+    tab.listing = listing;
+    tab.path = listing.path;
+    tab.address = listing.path;
+    tab.loading = false;
+    if (!opts.silent) tab.search = null;
+    if (!opts.keepSelection) {
+      tab.selection = [];
+      tab.focusPath = null;
+      tab.anchorPath = null;
+    } else {
+      const valid = new Set(listing.entries.map((entry) => entry.path));
+      tab.selection = tab.selection.filter((p) => valid.has(p));
+      if (tab.focusPath && !valid.has(tab.focusPath)) tab.focusPath = null;
+      if (tab.anchorPath && !valid.has(tab.anchorPath)) tab.anchorPath = null;
+    }
+    if (!opts.silent) tab.filter = "";
+    const mode = opts.history ?? "push";
+    if (mode === "initial" || tab.history.length === 0) {
+      tab.history = [listing.path];
+      tab.historyIndex = 0;
+    } else if (mode === "push") {
+      const current = tab.history[tab.historyIndex];
+      if (current !== listing.path) {
+        tab.history = tab.history.slice(0, tab.historyIndex + 1);
+        tab.history.push(listing.path);
+        tab.historyIndex = tab.history.length - 1;
+      }
+    }
+    if (!opts.silent) this.onTabChanged();
   }
 
   private requestListing(target: string, isNet: boolean): Promise<DirListing> {
@@ -823,7 +878,14 @@ class AppState {
 
   goUp(tab: PaneTab) {
     const parent = tab.listing?.parent;
-    if (parent) void this.navigate(tab, parent);
+    if (parent) {
+      void this.navigate(tab, parent);
+      return;
+    }
+    // Windows 磁碟根目錄的上一層是「電腦」
+    if (isWindows() && windowsDriveLetter(tab.path)) {
+      void this.navigate(tab, COMPUTER_PATH);
+    }
   }
 
   submitAddress() {
@@ -889,7 +951,12 @@ class AppState {
     if (query) {
       entries = entries.filter((entry) => entry.name.toLowerCase().includes(query));
     }
-    const result = sortEntries(entries, tab.sortKey, tab.sortDir, this.locale);
+    let result = sortEntries(entries, tab.sortKey, tab.sortDir, this.locale);
+    // 「電腦」檢視依磁碟機代號排序（C、D…），避免受磁碟區名稱語系影響
+    if (isComputerPath(tab.path) && tab.sortKey === "name") {
+      const factor = tab.sortDir === "asc" ? 1 : -1;
+      result = [...result].sort((a, b) => a.path.localeCompare(b.path) * factor);
+    }
     if (!cache) {
       cache = new Map();
       this.entriesCache.set(listing, cache);
@@ -1130,6 +1197,8 @@ class AppState {
 
   setClipboard(mode: "copy" | "cut", paths: string[]) {
     if (paths.length === 0) return;
+    // 不允許複製／剪下整個磁碟根目錄（可能導致對磁碟的危險操作）
+    if (paths.some((path) => windowsDriveLetter(path) !== null)) return;
     this.clipboard = { mode, paths: [...paths] };
     this.toast("info", t(mode === "copy" ? "toast.copied" : "toast.cut", { count: paths.length }));
     // 同步寫入系統剪貼簿（檔案 URL／CF_HDROP），讓 Finder、檔案總管等也能貼上
@@ -1139,6 +1208,7 @@ class AppState {
   async paste(paneId: string) {
     const tab = this.getActiveTab(paneId);
     if (!tab) return;
+    if (isComputerPath(tab.path)) return;
     if (this.blockIfOffline(tab.path)) return;
 
     // 優先讀取系統剪貼簿，支援從 Finder／檔案總管複製的檔案
@@ -1272,6 +1342,7 @@ class AppState {
 
   async deleteEntries(tab: PaneTab, paths: string[], permanent: boolean) {
     if (paths.length === 0) return;
+    if (isComputerPath(tab.path)) return;
     if (this.blockIfOffline(tab.path)) return;
     for (const p of paths) {
       if (this.blockIfOffline(p)) return;
@@ -1375,6 +1446,7 @@ class AppState {
   async newFolder(paneId: string) {
     const tab = this.getActiveTab(paneId);
     if (!tab) return;
+    if (isComputerPath(tab.path)) return;
     if (this.blockIfOffline(tab.path)) return;
     const name = await this.prompt({
       title: t("dialog.newFolderTitle"),
@@ -1404,6 +1476,7 @@ class AppState {
   }
 
   startRename(tab: PaneTab, entry: DirEntryInfo) {
+    if (isComputerPath(tab.path) || windowsDriveLetter(entry.path) !== null) return;
     if (!tab.selection.includes(entry.path)) {
       tab.selection = [entry.path];
       tab.focusPath = entry.path;
@@ -1421,6 +1494,10 @@ class AppState {
     if (!trimmed || trimmed === entry.name) {
       this.renaming = null;
       return true;
+    }
+    if (isComputerPath(tab.path) || windowsDriveLetter(entry.path) !== null) {
+      this.renaming = null;
+      return false;
     }
     if (this.blockIfOffline(tab.path) || this.blockIfOffline(entry.path)) return false;
     try {
@@ -1891,6 +1968,7 @@ class AppState {
 
   // ---------- 搜尋 ----------
   async startSearch(tab: PaneTab, query: string) {
+    if (isComputerPath(tab.path)) return;
     const q = query.trim();
     if (tab.search?.running) {
       await api.cancelSearch(tab.search.id).catch(() => {});
@@ -2604,6 +2682,32 @@ class AppState {
     const primary = targets[0] ?? entry;
     const mod = modKeyLabel();
 
+    // 「電腦」檢視中的磁碟：只提供開啟、在檔案總管中顯示與屬性，不提供改名／刪除等操作
+    if (isComputerPath(tab.path)) {
+      const items: MenuItem[] = [
+        {
+          label: t("context.open"),
+          icon: "hard-drive",
+          action: () => void this.openEntry(tab, entry),
+        },
+        {
+          label: t("context.revealInFileManager"),
+          icon: "folder-open",
+          action: () => void this.reveal(entry.path),
+        },
+        { type: "separator" },
+        {
+          label: t("context.properties"),
+          icon: "info",
+          action: () => {
+            this.dialog = { type: "properties", path: entry.path };
+          },
+        },
+      ];
+      this.showContextMenu(event, items);
+      return;
+    }
+
     const items: MenuItem[] = [];
     if (targets.length === 1 && primary.isDir) {
       items.push({
@@ -2761,6 +2865,38 @@ class AppState {
     event.stopPropagation();
     this.activatePane(paneId);
     const mod = modKeyLabel();
+    if (isComputerPath(tab.path)) {
+      const items: MenuItem[] = [
+        {
+          label: t("context.newTabHere"),
+          icon: "plus",
+          action: () => void this.newTab(paneId, tab.path),
+        },
+        { type: "separator" },
+        {
+          label: t("context.refresh"),
+          icon: "refresh",
+          shortcut: "F5",
+          action: () => void this.refreshTab(tab),
+        },
+        {
+          label: t("context.selectAll"),
+          icon: "check-square",
+          shortcut: `${mod}A`,
+          action: () => this.selectAll(paneId),
+        },
+        { type: "separator" },
+        {
+          label: t("context.manageLaunchers"),
+          icon: "settings",
+          action: () => {
+            this.dialog = { type: "launchers" };
+          },
+        },
+      ];
+      this.showContextMenu(event, items);
+      return;
+    }
     const items: MenuItem[] = [
       {
         label: t("context.newFolder"),
@@ -2926,6 +3062,7 @@ class AppState {
   }
 
   openProperties(path: string) {
+    if (isComputerPath(path)) return;
     this.dialog = { type: "properties", path };
   }
 
@@ -3000,8 +3137,10 @@ class AppState {
     if (this.ready) {
       for (const pane of this.visiblePanes()) {
         const tab = this.getActiveTabByPane(pane);
-        // 網路位置不掛 watcher（後端也會略過），避免中斷時阻塞
-        if (tab?.path && tab.listing && !isNetworkPath(tab.path)) desired.add(tab.path);
+        // 網路位置不掛 watcher（後端也會略過），避免中斷時阻塞；「電腦」為虛擬檢視不監控
+        if (tab?.path && tab.listing && !isNetworkPath(tab.path) && !isComputerPath(tab.path)) {
+          desired.add(tab.path);
+        }
       }
     }
     for (const path of [...this.watchedPaths]) {
@@ -3045,7 +3184,7 @@ class AppState {
     this.diskTimer = setTimeout(async () => {
       const tab = this.getActiveTab();
       if (!tab?.path) return;
-      if (isNetworkPath(tab.path)) {
+      if (isComputerPath(tab.path) || isNetworkPath(tab.path)) {
         this.diskSpace = null;
         return;
       }
@@ -3101,6 +3240,9 @@ export const app = new AppState();
 
 export function titleForTab(tab: PaneTab): string {
   if (tab.search) return `${t("toolbar.searchBanner", { root: basename(tab.search.root), query: tab.search.query })}`;
+  if (isComputerPath(tab.path)) return t("sidebar.computer");
+  const driveName = app.driveLabelForRootPath(tab.path);
+  if (driveName) return driveName;
   const name = basename(tab.path);
   return name || tab.path || t("app.name");
 }

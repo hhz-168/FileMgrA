@@ -1,5 +1,23 @@
 import type { DirEntryInfo, SortDir, SortKey } from "./types";
 
+/// Windows「電腦」（本機）虛擬檢視的內部路徑
+export const COMPUTER_PATH = "computer://";
+
+export function isWindowsOs(): boolean {
+  if (typeof navigator === "undefined") return false;
+  return /Win/i.test(navigator.platform || "") || /Windows/i.test(navigator.userAgent || "");
+}
+
+export function isComputerPath(path: string | null | undefined): boolean {
+  return isWindowsOs() && path === COMPUTER_PATH;
+}
+
+/// 若為 Windows 磁碟根目錄（`C:`、`C:\`），回傳大寫磁碟機代號；子路徑回傳 null
+export function windowsDriveLetter(path: string): string | null {
+  const match = /^([A-Za-z]):[\\/]?$/.exec(path.trim());
+  return match ? match[1].toUpperCase() : null;
+}
+
 export function formatSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   const units = ["KB", "MB", "GB", "TB", "PB"];

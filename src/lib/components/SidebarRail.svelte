@@ -2,6 +2,7 @@
   import { t } from "svelte-i18n";
   import { app } from "$lib/state/app.svelte";
   import type { SystemDirs } from "$lib/types";
+  import { COMPUTER_PATH, isWindowsOs } from "$lib/utils";
   import Icon from "./Icon.svelte";
 
   const quickDefs: {
@@ -64,15 +65,27 @@
     {/each}
   {/if}
 
-  {#if app.drives.length > 0}
+  {#if isWindowsOs() || app.drives.length > 0}
     <div class="rail-sep"></div>
+    {#if isWindowsOs()}
+      <button
+        type="button"
+        class="rail-btn"
+        class:active={currentPath() === COMPUTER_PATH}
+        title={$t("sidebar.computer")}
+        aria-label={$t("sidebar.computer")}
+        onclick={() => openInActivePane(COMPUTER_PATH)}
+      >
+        <Icon name="computer" size={16} />
+      </button>
+    {/if}
     {#each app.drives as drive (drive.path)}
       <button
         type="button"
         class="rail-btn"
         class:active={currentPath() === drive.path}
-        title={drive.name || drive.path}
-        aria-label={drive.name || drive.path}
+        title={app.driveLabel(drive)}
+        aria-label={app.driveLabel(drive)}
         onclick={() => openInActivePane(drive.path)}
       >
         <Icon name="hard-drive" size={16} />

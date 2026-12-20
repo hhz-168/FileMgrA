@@ -73,6 +73,8 @@
   "sidebar": {
     "places": "位置",
     "drives": "磁碟與掛載點",
+    "computer": "電腦",
+    "localDisk": "本機磁碟",
     "network": "網路位置",
     "home": "家目錄",
     "desktop": "桌面",
@@ -113,6 +115,7 @@
     "truncated": "項目過多，僅顯示前 50,000 筆",
     "symlink": "連結",
     "folder": "資料夾",
+    "drive": "磁碟",
     "file": "檔案",
     "ariaLabel": "檔案列表",
     "columns": "顯示欄位",

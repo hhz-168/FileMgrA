@@ -4,7 +4,15 @@
   import { translateError } from "$lib/i18n";
   import { app, titleForTab } from "$lib/state/app.svelte";
   import type { Pane } from "$lib/types";
-  import { basename, isNetworkPath, splitPath } from "$lib/utils";
+  import {
+    COMPUTER_PATH,
+    basename,
+    isComputerPath,
+    isNetworkPath,
+    isWindowsOs,
+    splitPath,
+    windowsDriveLetter,
+  } from "$lib/utils";
   import FileList from "./FileList.svelte";
   import Icon from "./Icon.svelte";
 
@@ -25,6 +33,23 @@
   let pendingTabDrag: { x: number; y: number; tabId: string } | null = null;
   let draggingTabId: string | null = null;
   const tab = $derived(app.getActiveTabByPane(pane));
+  // Windows 路徑列最前面加上「電腦」，磁碟根目錄顯示磁碟區名稱（例如「Windows (C:)」）
+  const crumbs = $derived.by(() => {
+    const current = tab;
+    if (!current) return [];
+    if (isComputerPath(current.path)) {
+      return [{ name: $t("sidebar.computer"), path: COMPUTER_PATH }];
+    }
+    const segments = splitPath(current.path);
+    if (isWindowsOs() && segments.length > 0 && windowsDriveLetter(segments[0].path)) {
+      const driveName = app.driveLabelForRootPath(segments[0].path);
+      const named = segments.map((segment, index) =>
+        index === 0 && driveName ? { ...segment, name: driveName } : segment
+      );
+      return [{ name: $t("sidebar.computer"), path: COMPUTER_PATH }, ...named];
+    }
+    return segments;
+  });
 
   function removeTabDragListeners() {
     window.removeEventListener("pointermove", onTabPointerMove);
@@ -141,7 +166,7 @@
   aria-label="Pane {index + 1}"
   data-pane-index={index}
   data-pane-id={pane.id}
-  data-drop-dir={tab?.path ?? undefined}
+  data-drop-dir={tab && !isComputerPath(tab.path) ? tab.path : undefined}
   onmousedown={() => app.activatePane(pane.id)}
 >
   <div class="pane-tabs" role="tablist">
@@ -231,7 +256,8 @@
         class="icon-btn"
         title={$t("toolbar.up")}
         aria-label={$t("toolbar.up")}
-        disabled={!tab.listing?.parent}
+        disabled={!tab.listing?.parent &&
+          !(isWindowsOs() && windowsDriveLetter(tab.path))}
         onclick={() => app.goUp(tab)}
       >
         <Icon name="arrow-up" size={16} />
@@ -270,7 +296,7 @@
         <!-- svelte-ignore a11y_no_static_element_interactions -->
         <div
           class="address-bar"
-          title={tab.path}
+          title={isComputerPath(tab.path) ? $t("sidebar.computer") : tab.path}
           ondblclick={(event) => {
             const target = event.target as HTMLElement;
             if (target.closest("button")) return;
@@ -280,7 +306,7 @@
           }}
         >
           <div class="breadcrumbs">
-            {#each splitPath(tab.path) as segment, segIndex (segment.path + segIndex)}
+            {#each crumbs as segment, segIndex (segment.path + segIndex)}
               {#if segIndex > 0}
                 <span class="crumb-sep">/</span>
               {/if}

@@ -5,7 +5,7 @@
   import { translateError } from "$lib/i18n";
   import { app } from "$lib/state/app.svelte";
   import type { ColumnKey, DirEntryInfo, PaneTab } from "$lib/types";
-  import { dirname, formatDate, formatSize, isNetworkPath } from "$lib/utils";
+  import { dirname, formatDate, formatSize, isComputerPath, isNetworkPath } from "$lib/utils";
   import FileTypeIcon from "./FileTypeIcon.svelte";
   import Icon from "./Icon.svelte";
   import RenameInput from "./RenameInput.svelte";
@@ -43,6 +43,7 @@
   let lastScrollKey = "";
 
   const isGrid = $derived(app.viewMode === "grid");
+  const isComputer = $derived(isComputerPath(tab.path));
   const entries = $derived.by(() => app.getDisplayEntries(tab));
   const selectedSet = $derived(new Set(tab.selection));
   const effectiveDropDir = $derived(app.dragHoverDir ?? app.externalDropDir);
@@ -53,6 +54,9 @@
     `${columns.map((col) => `${widths[col]}px`).join(" ")} minmax(0, 1fr)`
   );
   const totalColumnsWidth = $derived(columns.reduce((sum, col) => sum + widths[col], 0));
+  // 資料列只佔實際欄寬，右側多出的空間留白，才能右鍵叫出空白選單（新增資料夾）
+  const rowTemplate = $derived(columns.map((col) => `${widths[col]}px`).join(" "));
+  const rowWidth = $derived(totalColumnsWidth + 12);
 
   const totalHeight = $derived(entries.length * ROW_HEIGHT);
   const startIndex = $derived(
@@ -102,7 +106,7 @@
   }
 
   function entryTypeLabel(entry: DirEntryInfo): string {
-    if (entry.isDir) return $t("list.folder");
+    if (entry.isDir) return isComputer ? $t("list.drive") : $t("list.folder");
     return entry.extension ? entry.extension.toUpperCase() : $t("list.file");
   }
 
@@ -380,6 +384,8 @@
   // ---------- 拖放（以 pointer 事件實作，跨平台不受 WebView 原生拖放限制） ----------
   function handleRowPointerDown(event: PointerEvent, entry: DirEntryInfo) {
     if (event.button !== 0) return;
+    // 「電腦」檢視中的磁碟不支援拖曳，避免拖動整個磁碟根目錄
+    if (isComputer) return;
     const target = event.target as HTMLElement;
     if (target.closest(".rename-input")) return;
     const paths =
@@ -498,7 +504,7 @@
   role="listbox"
   aria-label={$t("list.ariaLabel")}
   tabindex="0"
-  data-drop-dir={tab.path}
+  data-drop-dir={isComputer ? undefined : tab.path}
   onmousedown={handleListMousedown}
   onkeydown={handleKeydown}
   onclick={handleBlankClick}
@@ -507,7 +513,7 @@
   <div class="viewport" bind:this={viewport} onscroll={handleScroll}>
     <div
       class="scroll-inner"
-      style={isGrid || entries.length === 0 ? undefined : `min-width: ${totalColumnsWidth}px`}
+      style={isGrid || entries.length === 0 ? undefined : `min-width: ${rowWidth}px`}
     >
       {#if !isGrid}
         <div class="list-header" style="grid-template-columns: {gridTemplate}">
@@ -602,7 +608,11 @@
             >
               <span class="grid-icon">
                 {#if entry.isDir}
-                  <span class="folder-icon grid-folder-icon"><Icon name="folder" size={38} /></span>
+                  {#if isComputer}
+                    <span class="drive-icon"><Icon name="hard-drive" size={40} /></span>
+                  {:else}
+                    <span class="folder-icon grid-folder-icon"><Icon name="folder" size={38} /></span>
+                  {/if}
                 {:else if thumbUrl(entry)}
                   <img class="grid-thumb" src={thumbUrl(entry)} alt="" draggable="false" />
                 {:else}
@@ -641,7 +651,7 @@
               aria-selected={selectedSet.has(entry.path)}
               tabindex="-1"
               data-drop-dir={entry.isDir ? entry.path : undefined}
-              style="grid-template-columns: {gridTemplate}; transform: translateY({rowIndex * ROW_HEIGHT}px)"
+              style="width: {rowWidth}px; grid-template-columns: {rowTemplate}; transform: translateY({rowIndex * ROW_HEIGHT}px)"
               onclick={(event) => handleRowClick(event, entry)}
               ondblclick={() => handleRowDoubleClick(entry)}
               oncontextmenu={(event) => app.openEntryContextMenu(event, paneId, tab, entry)}
@@ -651,7 +661,11 @@
                 {#if col === "name"}
                   <span class="name-cell">
                     {#if entry.isDir}
-                      <span class="file-icon folder-icon"><Icon name="folder" size={17} /></span>
+                      {#if isComputer}
+                        <span class="file-icon drive-icon"><Icon name="hard-drive" size={16} /></span>
+                      {:else}
+                        <span class="file-icon folder-icon"><Icon name="folder" size={17} /></span>
+                      {/if}
                     {:else if thumbUrl(entry)}
                       <img class="thumb" src={thumbUrl(entry)} alt="" draggable="false" />
                     {:else}
@@ -678,7 +692,7 @@
                 {:else if col === "dir"}
                   <span class="dir-cell" title={dirname(entry.path)}>{dirname(entry.path)}</span>
                 {:else if col === "size"}
-                  <span class="size-cell">{entry.isDir ? "—" : formatSize(entry.size)}</span>
+                  <span class="size-cell">{entry.isDir && !isComputer ? "—" : formatSize(entry.size)}</span>
                 {:else if col === "modified"}
                   <span class="date-cell">{formatDate(entry.modified, app.locale)}</span>
                 {:else}
@@ -828,7 +842,6 @@
     position: absolute;
     top: 0;
     left: 0;
-    right: 0;
     display: grid;
     align-items: center;
     height: 32px;
@@ -887,6 +900,13 @@
 
   .folder-icon {
     color: #e2a43b;
+  }
+
+  .drive-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--text-muted);
   }
   .folder-icon :global(svg) {
     fill: currentColor;

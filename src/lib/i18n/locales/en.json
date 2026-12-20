@@ -73,6 +73,8 @@
   "sidebar": {
     "places": "Places",
     "drives": "Drives & mounts",
+    "computer": "This PC",
+    "localDisk": "Local Disk",
     "network": "Network locations",
     "home": "Home",
     "desktop": "Desktop",
@@ -113,6 +115,7 @@
     "truncated": "Too many items; showing the first 50,000",
     "symlink": "link",
     "folder": "Folder",
+    "drive": "Drive",
     "file": "File",
     "ariaLabel": "File list",
     "columns": "Visible columns",

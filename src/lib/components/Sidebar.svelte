@@ -2,7 +2,7 @@
   import { t } from "svelte-i18n";
   import { app } from "$lib/state/app.svelte";
   import type { NetworkLocation, SystemDirs } from "$lib/types";
-  import { formatSize } from "$lib/utils";
+  import { COMPUTER_PATH, formatSize, isWindowsOs } from "$lib/utils";
   import Icon from "./Icon.svelte";
 
   const placeDefs: {
@@ -125,7 +125,7 @@
       {/if}
     </section>
 
-    {#if app.drives.length > 0}
+    {#if isWindowsOs() || app.drives.length > 0}
       <section>
         <button
           type="button"
@@ -139,6 +139,18 @@
           <h3>{$t("sidebar.drives")}</h3>
         </button>
         {#if !app.sidebarCollapsed.drives}
+          {#if isWindowsOs()}
+            <button
+              type="button"
+              class="nav-item"
+              class:active={currentPath() === COMPUTER_PATH}
+              title={$t("sidebar.computer")}
+              onclick={() => openInActivePane(COMPUTER_PATH)}
+            >
+              <Icon name="computer" size={16} />
+              <span>{$t("sidebar.computer")}</span>
+            </button>
+          {/if}
           {#each app.drives as drive (drive.path)}
           <button
             type="button"
@@ -149,7 +161,7 @@
           >
             <Icon name="hard-drive" size={16} />
             <span class="drive-text">
-              <span class="label">{drive.name || drive.path}</span>
+              <span class="label">{app.driveLabel(drive)}</span>
               <span class="sub">
                 {$t("sidebar.driveFree", {
                   values: {
