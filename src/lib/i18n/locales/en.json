@@ -145,6 +145,7 @@
     "delete": "Move to Trash",
     "deletePermanent": "Delete permanently",
     "newFolder": "New Folder",
+    "newFile": "New File",
     "newTabHere": "Open in new tab",
     "properties": "Properties",
     "preview": "Quick Look",
@@ -162,6 +163,8 @@
   },
   "dialog": {
     "newFolderTitle": "New Folder",
+    "newFileTitle": "New File",
+    "newFilePlaceholder": "Enter a file name (e.g. notes.txt)",
     "renameTitle": "Rename",
     "namePlaceholder": "Enter a name",
     "deleteTitle": "Move to Trash",
@@ -433,6 +436,7 @@
     "defaultCleared": "Cleared the default app",
     "undoFailed": "Undo failed",
     "undoFolderNotEmpty": "Folder is not empty; cannot undo",
+    "undoFileNotEmpty": "File is not empty; cannot undo",
     "permissionsChanged": "Updated permissions for {count} item(s)"
   },
   "errors": {

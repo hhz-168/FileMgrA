@@ -34,6 +34,8 @@ export const api = {
   listDir: (path: string, fields: ListFields = { size: true, modified: true }) =>
     invoke<DirListing>("list_dir", { path, fields }),
   mkdir: (parent: string, name: string) => invoke<string>("mkdir", { parent, name }),
+  createFile: (parent: string, name: string) =>
+    invoke<string>("create_file", { parent, name }),
   rename: (path: string, newName: string) => invoke<string>("rename", { path, newName }),
   deleteToTrash: (paths: string[]) => invoke<OpResult>("delete_to_trash", { paths }),
   deletePermanent: (paths: string[]) => invoke<OpResult>("delete_permanent", { paths }),

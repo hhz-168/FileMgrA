@@ -5,7 +5,7 @@ use crate::models::{
 use crate::util::{EntryFields, make_entry_with, same_volume, validate_name};
 use std::collections::HashMap;
 use std::ffi::OsStr;
-use std::fs::{self, File};
+use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -145,6 +145,38 @@ pub async fn mkdir(parent: String, name: String) -> AppResult<String> {
         }
         fs::create_dir(&dir).map_err(|err| AppError::from_io(&err, Some(&dir)))?;
         Ok(dir.to_string_lossy().into_owned())
+    })
+    .await
+    .map_err(|err| AppError::new("TASK_ERROR", err.to_string()))?
+}
+
+/// 建立空白檔案（同名已存在時回傳 ALREADY_EXISTS）。
+#[tauri::command]
+pub async fn create_file(parent: String, name: String) -> AppResult<String> {
+    validate_name(&name)?;
+    if crate::commands::sftp::is_sftp_path(&parent) {
+        return crate::commands::sftp::create_file(&parent, &name).await;
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        validate_name(&name)?;
+        let file_path = PathBuf::from(&parent).join(&name);
+        if fs::symlink_metadata(&file_path).is_ok() {
+            return Err(AppError::new("ALREADY_EXISTS", "already exists")
+                .with_params(serde_json::json!({ "name": name })));
+        }
+        OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&file_path)
+            .map_err(|err| {
+                if err.kind() == std::io::ErrorKind::AlreadyExists {
+                    AppError::new("ALREADY_EXISTS", "already exists")
+                        .with_params(serde_json::json!({ "name": name }))
+                } else {
+                    AppError::from_io(&err, Some(&file_path))
+                }
+            })?;
+        Ok(file_path.to_string_lossy().into_owned())
     })
     .await
     .map_err(|err| AppError::new("TASK_ERROR", err.to_string()))?

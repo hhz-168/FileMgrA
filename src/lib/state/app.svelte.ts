@@ -1618,6 +1618,34 @@ class AppState {
     }
   }
 
+  async newFile(paneId: string) {
+    const tab = this.getActiveTab(paneId);
+    if (!tab) return;
+    if (isComputerPath(tab.path)) return;
+    if (this.blockIfOffline(tab.path)) return;
+    const name = await this.prompt({
+      title: t("dialog.newFileTitle"),
+      initial: "",
+      placeholder: t("dialog.newFilePlaceholder"),
+      confirmLabel: t("common.ok"),
+    });
+    if (!name || !name.trim()) return;
+    const trimmed = name.trim();
+    try {
+      const created = await api.createFile(tab.path, trimmed);
+      this.toast("success", t("toast.created", { name: trimmed }));
+      if (!this.undoing) this.pushUndo({ kind: "create", path: created });
+      await this.reloadTab(tab);
+      if (tab.listing?.entries.some((entry) => entry.path === created)) {
+        tab.selection = [created];
+        tab.focusPath = created;
+        tab.anchorPath = created;
+      }
+    } catch (err) {
+      this.errorToast(err);
+    }
+  }
+
   renameEntry(tab: PaneTab, entry: DirEntryInfo) {
     this.startRename(tab, entry);
   }
@@ -1785,6 +1813,25 @@ class AppState {
           const listing = await api.listDir(action.path);
           if (listing.entries.length > 0) {
             this.toast("error", t("toast.undoFolderNotEmpty"));
+            ok = false;
+          } else {
+            const result = await api.deleteToTrash([action.path]);
+            if (result.failed.length > 0) {
+              this.toast("error", t("toast.undoFailed"));
+              ok = false;
+            }
+            affected.add(dirname(action.path));
+          }
+        } catch (err) {
+          this.errorToast(err);
+          ok = false;
+        }
+      } else if (action.kind === "create") {
+        try {
+          // 只有仍是空白檔案才允許復原，避免刪掉使用者已寫入內容的檔案
+          const info = await api.getFileInfo(action.path);
+          if (info.size > 0) {
+            this.toast("error", t("toast.undoFileNotEmpty"));
             ok = false;
           } else {
             const result = await api.deleteToTrash([action.path]);
@@ -3056,6 +3103,11 @@ class AppState {
         icon: "folder-plus",
         shortcut: `${mod}Shift+N`,
         action: () => void this.newFolder(paneId),
+      },
+      {
+        label: t("context.newFile"),
+        icon: "file-plus",
+        action: () => void this.newFile(paneId),
       },
       {
         label: t("context.paste"),

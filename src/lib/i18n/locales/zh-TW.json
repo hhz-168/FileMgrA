@@ -145,6 +145,7 @@
     "delete": "移至回收桶",
     "deletePermanent": "永久刪除",
     "newFolder": "新增資料夾",
+    "newFile": "新增檔案",
     "newTabHere": "在新分頁中開啟",
     "properties": "屬性",
     "preview": "快速預覽",
@@ -162,6 +163,8 @@
   },
   "dialog": {
     "newFolderTitle": "新增資料夾",
+    "newFileTitle": "新增檔案",
+    "newFilePlaceholder": "輸入檔案名稱（例如 notes.txt）",
     "renameTitle": "重新命名",
     "namePlaceholder": "輸入名稱",
     "deleteTitle": "移至回收桶",
@@ -433,6 +436,7 @@
     "defaultCleared": "已清除預設開啟程式",
     "undoFailed": "復原失敗",
     "undoFolderNotEmpty": "資料夾內已有內容，無法復原",
+    "undoFileNotEmpty": "檔案已有內容，無法復原",
     "permissionsChanged": "已更新 {count} 個項目的權限"
   },
   "errors": {

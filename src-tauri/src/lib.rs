@@ -31,6 +31,7 @@ pub fn run() {
             commands::compare::compare_files,
             commands::fs::list_dir,
             commands::fs::mkdir,
+            commands::fs::create_file,
             commands::fs::rename,
             commands::fs::delete_to_trash,
             commands::fs::delete_permanent,

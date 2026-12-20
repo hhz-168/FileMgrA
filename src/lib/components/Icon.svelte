@@ -47,6 +47,9 @@
       ],
     },
     file: { paths: ["M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z", "M14 2v6h6"] },
+    "file-plus": {
+      paths: ["M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z", "M14 2v6h6", "M12 18v-6", "M9 15h6"],
+    },
     code: { paths: ["M16 18l6-6-6-6", "M8 6l-6 6 6 6"] },
     terminal: { paths: ["M4 17l6-6-6-6", "M12 19h8"] },
     external: {

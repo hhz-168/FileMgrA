@@ -224,6 +224,7 @@ export type CompareResult = {
 export type UndoAction =
   | { kind: "rename"; from: string; to: string }
   | { kind: "mkdir"; path: string }
+  | { kind: "create"; path: string }
   | { kind: "copy"; destinations: string[] }
   | { kind: "move"; items: { from: string; to: string }[] };
 

@@ -1483,6 +1483,48 @@ pub async fn mkdir(parent: &str, name: &str) -> AppResult<String> {
     result
 }
 
+/// 在遠端目錄建立空白檔案（同名已存在時回傳 ALREADY_EXISTS）。
+pub async fn create_file(parent: &str, name: &str) -> AppResult<String> {
+    let parsed = parse_path(parent)?;
+    let child_remote = join_remote(&parsed.remote, name);
+    let conn = conn_for(&parsed.key).await?;
+    let guard = conn.lock().await;
+    let result: AppResult<String> = async {
+        if guard.is_scp() {
+            if guard.shell_exists(&child_remote).await? {
+                return Err(AppError::new("ALREADY_EXISTS", "already exists")
+                    .with_params(serde_json::json!({ "name": name })));
+            }
+            let out = guard
+                .shell_exec(&format!("touch -- {}", sh_quote(&child_remote)))
+                .await?;
+            out.into_ok()?;
+            return Ok(pseudo_path(&parsed.authority, &child_remote));
+        }
+        if guard.sftp_ref().symlink_metadata(&child_remote).await.is_ok() {
+            return Err(AppError::new("ALREADY_EXISTS", "already exists")
+                .with_params(serde_json::json!({ "name": name })));
+        }
+        // CREATE + EXCLUDE 對應 SFTPv3 的 create_new 語意，避免競態覆寫既有檔案
+        let file = guard
+            .sftp_ref()
+            .open_with_flags(
+                &child_remote,
+                OpenFlags::WRITE | OpenFlags::CREATE | OpenFlags::EXCLUDE,
+            )
+            .await
+            .map_err(map_sftp_error)?;
+        drop(file);
+        Ok(pseudo_path(&parsed.authority, &child_remote))
+    }
+    .await;
+    drop(guard);
+    if let Err(err) = &result {
+        invalidate_if_network(&parsed.key, err).await;
+    }
+    result
+}
+
 pub async fn rename(path: &str, new_name: &str) -> AppResult<String> {
     let parsed = parse_path(path)?;
     let Some(old_name) = file_name_remote(&parsed.remote) else {
