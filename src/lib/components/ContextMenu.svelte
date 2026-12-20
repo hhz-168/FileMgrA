@@ -239,11 +239,16 @@
                     class:danger={"danger" in sub && sub.danger}
                     disabled={sub.disabled}
                     tabindex="-1"
-                    role="menuitem"
+                    role={sub.checked !== undefined ? "menuitemradio" : "menuitem"}
+                    aria-checked={sub.checked !== undefined ? sub.checked : undefined}
                     onmouseenter={() => (subIndex = subIdx)}
                     onclick={() => submenuRun(sub)}
                   >
-                    {#if sub.icon}
+                    {#if sub.checked !== undefined}
+                      <span class="check-mark" aria-hidden="true">
+                        {#if sub.checked}<Icon name="check" size={14} />{/if}
+                      </span>
+                    {:else if sub.icon}
                       <Icon name={sub.icon} size={15} />
                     {/if}
                     <span class="label">{sub.label}</span>
@@ -264,7 +269,8 @@
           class:danger={item.danger}
           disabled={item.disabled}
           tabindex="-1"
-          role="menuitem"
+          role={item.checked !== undefined ? "menuitemradio" : "menuitem"}
+          aria-checked={item.checked !== undefined ? item.checked : undefined}
           onmouseenter={() => {
             activeIndex = index;
             openIndex = -1;
@@ -272,7 +278,11 @@
           }}
           onclick={() => run(item)}
         >
-          {#if item.icon}
+          {#if item.checked !== undefined}
+            <span class="check-mark" aria-hidden="true">
+              {#if item.checked}<Icon name="check" size={14} />{/if}
+            </span>
+          {:else if item.icon}
             <Icon name={item.icon} size={15} />
           {/if}
           <span class="label">{item.label}</span>
@@ -342,6 +352,15 @@
     color: var(--text-faint);
     font-size: 11.5px;
     margin-left: 16px;
+  }
+
+  .check-mark {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 15px;
+    flex: none;
+    color: var(--accent);
   }
 
   .chevron {

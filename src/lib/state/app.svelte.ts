@@ -891,7 +891,10 @@ class AppState {
     tab.address = listing.path;
     tab.loading = false;
     tab.pendingPath = null;
-    if (!opts.silent) tab.search = null;
+    if (!opts.silent) {
+      tab.search = null;
+      this.normalizeSortOutsideSearch(tab);
+    }
     if (!opts.keepSelection) {
       tab.selection = [];
       tab.focusPath = null;
@@ -1071,6 +1074,41 @@ class AppState {
       tab.sortKey = key;
       tab.sortDir = key === "modified" || key === "size" ? "desc" : "asc";
     }
+    this.saveSoon();
+  }
+
+  /// 透過選單指定排序欄位：已在該欄位時維持目前方向，切換欄位時採用該欄位的預設方向
+  setSortKey(tab: PaneTab, key: ColumnKey) {
+    if (tab.sortKey === key) return;
+    tab.sortKey = key;
+    tab.sortDir = key === "modified" || key === "size" ? "desc" : "asc";
+    this.saveSoon();
+  }
+
+  setSortDir(tab: PaneTab, dir: SortDir) {
+    if (tab.sortDir === dir) return;
+    tab.sortDir = dir;
+    this.saveSoon();
+  }
+
+  toggleSortDirection(tab: PaneTab) {
+    tab.sortDir = (tab.sortDir === "asc" ? "desc" : "asc") as SortDir;
+    this.saveSoon();
+  }
+
+  private sortFieldLabel(key: ColumnKey): string {
+    switch (key) {
+      case "dir":
+        return t("list.dir");
+      case "size":
+        return t("list.size");
+      case "modified":
+        return t("list.modified");
+      case "type":
+        return t("list.type");
+      default:
+        return t("list.name");
+    }
   }
 
   setFilter(tab: PaneTab, value: string) {
@@ -1078,8 +1116,17 @@ class AppState {
     if (tab.search && value !== tab.search.query) {
       if (tab.search.running) void api.cancelSearch(tab.search.id).catch(() => {});
       tab.search = null;
+      this.normalizeSortOutsideSearch(tab);
     }
     tab.filter = value;
+  }
+
+  /// 「目錄」排序欄只在進階搜尋結果中有意義；離開搜尋後回到依名稱排序，避免排序狀態隱形
+  private normalizeSortOutsideSearch(tab: PaneTab) {
+    if (!tab.search && tab.sortKey === "dir") {
+      tab.sortKey = "name";
+      tab.sortDir = "asc";
+    }
   }
 
   // ---------- 選取 ----------
@@ -2078,6 +2125,7 @@ class AppState {
     }
     if (!q) {
       tab.search = null;
+      this.normalizeSortOutsideSearch(tab);
       return;
     }
     const searchId = newId("search");
@@ -2104,6 +2152,7 @@ class AppState {
       });
     } catch (err) {
       tab.search = null;
+      this.normalizeSortOutsideSearch(tab);
       this.errorToast(err);
     }
   }
@@ -2119,6 +2168,7 @@ class AppState {
       void api.cancelSearch(tab.search.id).catch(() => {});
     }
     tab.search = null;
+    this.normalizeSortOutsideSearch(tab);
     tab.filter = "";
   }
 
@@ -3057,6 +3107,7 @@ class AppState {
         shortcut: `${mod}A`,
         action: () => this.selectAll(paneId),
       },
+      this.buildSortMenu(tab),
       { type: "separator" },
       {
         label: t("context.manageLaunchers"),
@@ -3067,6 +3118,36 @@ class AppState {
       },
     ];
     this.showContextMenu(event, items);
+  }
+
+  /// 空白處右鍵選單的「排序方式」子選單：單選目前排序欄位，並可切換遞增／遞減
+  private buildSortMenu(tab: PaneTab): MenuItem {
+    const keys: ColumnKey[] = ["name"];
+    // 進階搜尋結果會多出「目錄」欄，排序時也提供對應選項
+    if (tab.search) keys.push("dir");
+    keys.push("size", "modified", "type");
+    const items: MenuItem[] = keys.map((key) => ({
+      label: this.sortFieldLabel(key),
+      checked: tab.sortKey === key,
+      action: () => this.setSortKey(tab, key),
+    }));
+    items.push({ type: "separator" });
+    items.push({
+      label: t("list.sortAsc"),
+      checked: tab.sortDir === "asc",
+      action: () => this.setSortDir(tab, "asc"),
+    });
+    items.push({
+      label: t("list.sortDesc"),
+      checked: tab.sortDir === "desc",
+      action: () => this.setSortDir(tab, "desc"),
+    });
+    return {
+      type: "submenu",
+      label: t("context.sortBy"),
+      icon: "sort",
+      items,
+    };
   }
 
   // ---------- 對話框 ----------

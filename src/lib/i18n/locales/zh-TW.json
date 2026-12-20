@@ -121,7 +121,13 @@
     "file": "檔案",
     "ariaLabel": "檔案列表",
     "columns": "顯示欄位",
-    "resetColumnWidths": "重設欄寬"
+    "resetColumnWidths": "重設欄寬",
+    "sortBy": "排序方式",
+    "sortAsc": "遞增",
+    "sortDesc": "遞減",
+    "sortFieldTitle": "依「{field}」排序",
+    "sortFieldActiveTitle": "依「{field}」{dir}排序，點擊切換方向",
+    "toggleSortDir": "切換排序方向（目前：{dir}）"
   },
   "context": {
     "open": "開啟",
@@ -142,6 +148,7 @@
     "preview": "快速預覽",
     "refresh": "重新整理",
     "selectAll": "全選",
+    "sortBy": "排序方式",
     "manageLaunchers": "管理啟動器…",
     "noLaunchers": "沒有可用的啟動器",
     "openInPane": "在目前窗格開啟",

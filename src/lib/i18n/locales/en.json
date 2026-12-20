@@ -121,7 +121,13 @@
     "file": "File",
     "ariaLabel": "File list",
     "columns": "Visible columns",
-    "resetColumnWidths": "Reset column widths"
+    "resetColumnWidths": "Reset column widths",
+    "sortBy": "Sort by",
+    "sortAsc": "Ascending",
+    "sortDesc": "Descending",
+    "sortFieldTitle": "Sort by {field}",
+    "sortFieldActiveTitle": "Sorted by {field}, {dir}. Click to reverse",
+    "toggleSortDir": "Toggle sort direction (currently {dir})"
   },
   "context": {
     "open": "Open",
@@ -142,6 +148,7 @@
     "preview": "Quick Look",
     "refresh": "Refresh",
     "selectAll": "Select all",
+    "sortBy": "Sort by",
     "manageLaunchers": "Manage launchers…",
     "noLaunchers": "No launchers available",
     "openInPane": "Open in current pane",

@@ -16,6 +16,8 @@
     "arrow-left": { paths: ["M19 12H5", "M12 19l-7-7 7-7"] },
     "arrow-right": { paths: ["M5 12h14", "M12 5l7 7-7 7"] },
     "arrow-up": { paths: ["M12 19V5", "M5 12l7-7 7 7"] },
+    "arrow-down": { paths: ["M12 5v14", "M19 12l-7 7-7-7"] },
+    sort: { paths: ["M8 4v16", "M4 8l4-4 4 4", "M16 20V4", "M12 16l4 4 4-4"] },
     refresh: { paths: ["M21 12a9 9 0 1 1-2.64-6.36", "M21 3v6h-6"] },
     plus: { paths: ["M12 5v14", "M5 12h14"] },
     minus: { paths: ["M5 12h14"] },

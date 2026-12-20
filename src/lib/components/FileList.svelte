@@ -51,6 +51,16 @@
   const effectiveDropDir = $derived(app.dragHoverDir ?? app.externalDropDir);
 
   const columns = $derived(app.getDisplayColumns(tab));
+  // 圖示檢視沒有欄位表頭，改以置頂排序列提供一致的排序操作（名稱、[目錄]、大小、修改時間、類型）
+  const sortBarColumns = $derived.by(() => {
+    const cols: ColumnKey[] = ["name"];
+    if (tab.search) cols.push("dir");
+    cols.push("size", "modified", "type");
+    return cols;
+  });
+  const sortDirLabel = $derived(
+    tab.sortDir === "asc" ? $t("list.sortAsc") : $t("list.sortDesc")
+  );
   const widths = $derived(app.columnWidths);
   const gridTemplate = $derived(
     `${columns.map((col) => `${widths[col]}px`).join(" ")} minmax(0, 1fr)`
@@ -126,7 +136,7 @@
   });
 
   $effect(() => {
-    const key = `${tab.id}|${tab.path}|${tab.filter}|${tab.search?.id ?? ""}|${app.showHidden}|${app.viewMode}`;
+    const key = `${tab.id}|${tab.path}|${tab.filter}|${tab.search?.id ?? ""}|${app.showHidden}|${app.viewMode}|${tab.sortKey}|${tab.sortDir}`;
     if (key !== lastScrollKey) {
       lastScrollKey = key;
       scrollTop = 0;
@@ -143,11 +153,12 @@
     const el = viewport;
     if (!el) return;
     if (app.viewMode === "grid") {
+      // 圖示檢視的置頂排序列（HEADER_HEIGHT）同樣會遮住可視範圍頂部
       const cols = gridCols;
-      const top = Math.floor(index / cols) * GRID_CELL_H;
+      const top = HEADER_HEIGHT + Math.floor(index / cols) * GRID_CELL_H;
       const bottom = top + GRID_CELL_H;
-      if (top < el.scrollTop) {
-        el.scrollTop = top;
+      if (top < el.scrollTop + HEADER_HEIGHT) {
+        el.scrollTop = Math.max(0, top - HEADER_HEIGHT);
       } else if (bottom > el.scrollTop + el.clientHeight) {
         el.scrollTop = bottom - el.clientHeight;
       }
@@ -246,6 +257,7 @@
       target.closest(".row") ||
         target.closest(".grid-cell") ||
         target.closest(".list-header") ||
+        target.closest(".grid-sort-bar") ||
         target.closest(".col-resizer") ||
         target.closest(".rename-input")
     );
@@ -570,7 +582,43 @@
       class="scroll-inner"
       style={isGrid || entries.length === 0 ? undefined : `min-width: ${rowWidth}px`}
     >
-      {#if !isGrid}
+      {#if isGrid}
+        <div class="grid-sort-bar" role="group" aria-label={$t("list.sortBy")}>
+          {#each sortBarColumns as col (col)}
+            {@const active = tab.sortKey === col}
+            <button
+              type="button"
+              class="sort-chip"
+              class:active
+              aria-pressed={active}
+              title={active
+                ? $t("list.sortFieldActiveTitle", {
+                    values: { field: columnLabel(col), dir: sortDirLabel },
+                  })
+                : $t("list.sortFieldTitle", { values: { field: columnLabel(col) } })}
+              onclick={() => sortHeader(col)}
+            >
+              <span class="sort-chip-label">{columnLabel(col)}</span>
+              {#if active}
+                <span class="sort-arrow" aria-hidden="true">{tab.sortDir === "asc" ? "▲" : "▼"}</span>
+              {/if}
+            </button>
+          {/each}
+          <span class="sort-bar-spacer"></span>
+          <button
+            type="button"
+            class="sort-dir-btn"
+            title={$t("list.toggleSortDir", { values: { dir: sortDirLabel } })}
+            aria-label={$t("list.toggleSortDir", { values: { dir: sortDirLabel } })}
+            onclick={() => {
+              app.activatePane(paneId);
+              app.toggleSortDirection(tab);
+            }}
+          >
+            <Icon name={tab.sortDir === "asc" ? "arrow-up" : "arrow-down"} size={13} />
+          </button>
+        </div>
+      {:else}
         <div class="list-header" style="grid-template-columns: {gridTemplate}">
           {#each columns as col (col)}
             <div class="hcell" class:right={col === "size"}>
@@ -868,6 +916,92 @@
     font-size: 8px;
     color: var(--accent);
     flex: none;
+  }
+
+  /* 圖示檢視的置頂排序列：外觀對齊清單表頭，捲動時固定在上方 */
+  .grid-sort-bar {
+    position: sticky;
+    top: 0;
+    z-index: 4;
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    height: 28px;
+    padding: 0 6px;
+    background: var(--bg-panel);
+    border-bottom: 1px solid var(--border);
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--text-faint);
+    letter-spacing: 0.01em;
+  }
+
+  .sort-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    height: 22px;
+    min-width: 0;
+    padding: 0 6px;
+    border-radius: 5px;
+    color: inherit;
+    font: inherit;
+    white-space: nowrap;
+    transition:
+      background var(--transition-fast),
+      color var(--transition-fast);
+  }
+
+  .sort-chip:hover {
+    background: var(--bg-hover);
+    color: var(--text-muted);
+  }
+
+  .sort-chip.active {
+    background: var(--accent-soft);
+    color: var(--text);
+  }
+
+  .sort-chip-label {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .sort-bar-spacer {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+
+  .sort-dir-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 22px;
+    height: 22px;
+    flex: none;
+    border-radius: 5px;
+    color: var(--text-faint);
+    transition:
+      background var(--transition-fast),
+      color var(--transition-fast);
+  }
+
+  .sort-dir-btn:hover {
+    background: var(--bg-hover);
+    color: var(--text-muted);
+  }
+
+  @container (max-width: 260px) {
+    .grid-sort-bar {
+      gap: 0;
+      padding: 0 4px;
+    }
+
+    .sort-chip {
+      gap: 2px;
+      padding: 0 4px;
+    }
   }
 
   .col-resizer {

@@ -302,6 +302,8 @@ export type MenuItem =
       danger?: boolean;
       disabled?: boolean;
       shortcut?: string;
+      /// 單選選項的勾選狀態（例如排序方式）；undefined 時不顯示勾選欄
+      checked?: boolean;
       action: () => void;
       submenu?: undefined;
     }
