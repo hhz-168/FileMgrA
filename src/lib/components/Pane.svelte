@@ -141,7 +141,7 @@
   }
 
   $effect(() => {
-    if (app.editingAddress && isActive && addressInput) {
+    if (app.editingAddress && app.editingPaneId === pane.id && addressInput) {
       addressInput.focus();
       addressInput.select();
     }
@@ -193,7 +193,7 @@
   class="pane"
   class:active={isActive}
   role="region"
-  aria-label="Pane {index + 1}"
+  aria-label={$t("toolbar.paneLabel", { values: { index: index + 1 } })}
   data-pane-index={index}
   data-pane-id={pane.id}
   data-drop-dir={tab && !isComputerPath(tab.path) ? tab.path : undefined}
@@ -220,6 +220,7 @@
           void app.setActiveTab(pane.id, tabItem.id);
         }}
         onkeydown={(event) => {
+          if (event.target !== event.currentTarget) return;
           if (event.key === "Enter" || event.key === " ") {
             event.preventDefault();
             void app.setActiveTab(pane.id, tabItem.id);
@@ -302,7 +303,7 @@
         <Icon name="refresh" size={15} />
       </button>
 
-      {#if app.editingAddress && isActive}
+      {#if app.editingAddress && app.editingPaneId === pane.id}
         <form class="address-form" onsubmit={submitAddress}>
           <input
             bind:this={addressInput}
@@ -332,7 +333,7 @@
             if (target.closest("button")) return;
             event.preventDefault();
             if (!isActive) app.activatePane(pane.id);
-            app.startEditAddress();
+            app.startEditAddress(pane.id);
           }}
         >
           <div class="breadcrumbs">
@@ -361,7 +362,7 @@
             onclick={(event) => {
               event.stopPropagation();
               app.activatePane(pane.id);
-              app.startEditAddress();
+              app.startEditAddress(pane.id);
             }}
           >
             <Icon name="edit" size={13} />

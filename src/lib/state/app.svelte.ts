@@ -5,7 +5,13 @@ import { locale, t as tStore } from "svelte-i18n";
 import { get } from "svelte/store";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { api, toAppError } from "$lib/api";
-import { ensureLocaleLoaded, setupI18n, translateError, type TranslationValues } from "$lib/i18n";
+import {
+  SUPPORTED_LOCALES,
+  ensureLocaleLoaded,
+  setupI18n,
+  translateError,
+  type TranslationValues,
+} from "$lib/i18n";
 import type {
   AppError,
   ClipboardState,
@@ -352,6 +358,7 @@ class AppState {
   dialog = $state<DialogState | null>(null);
   contextMenu = $state<{ x: number; y: number; items: MenuItem[] } | null>(null);
   editingAddress = $state(false);
+  editingPaneId = $state<string | null>(null);
   addressDraft = $state("");
 
   // 非響應式內部狀態
@@ -898,9 +905,11 @@ class AppState {
   }
 
   submitAddress() {
-    const tab = this.getActiveTab();
+    const pane = this.getPane(this.editingPaneId ?? this.activePaneId) ?? this.getActivePane();
+    const tab = this.getActiveTabByPane(pane);
     const draft = this.addressDraft.trim();
     this.editingAddress = false;
+    this.editingPaneId = null;
     if (tab && draft && draft !== tab.path) {
       void this.navigate(tab, draft);
     } else if (tab) {
@@ -908,10 +917,16 @@ class AppState {
     }
   }
 
-  startEditAddress() {
-    const tab = this.getActiveTab();
-    if (!tab) return;
+  startEditAddress(paneId?: string) {
+    const pane = paneId ? this.getPane(paneId) : this.getActivePane();
+    const tab = this.getActiveTabByPane(pane);
+    if (!pane || !tab) return;
+    if (this.activePaneId !== pane.id) {
+      this.activePaneId = pane.id;
+      this.updateDiskSpace();
+    }
     this.addressDraft = tab.address;
+    this.editingPaneId = pane.id;
     this.editingAddress = true;
   }
 
@@ -996,6 +1011,7 @@ class AppState {
   // ---------- 選取 ----------
   activatePane(paneId: string) {
     if (this.activePaneId !== paneId) {
+      if (this.editingAddress) this.setEditingAddress(false);
       this.activePaneId = paneId;
       this.updateDiskSpace();
     }
@@ -1028,14 +1044,14 @@ class AppState {
       if (set.has(entry.path)) {
         set.delete(entry.path);
         if (tab.focusPath === entry.path) {
-          tab.focusPath = [...set][0] ?? entry.path;
+          tab.focusPath = [...set][0] ?? null;
         }
       } else {
         set.add(entry.path);
         tab.focusPath = entry.path;
       }
       tab.selection = [...set];
-      tab.anchorPath = entry.path;
+      tab.anchorPath = set.size > 0 ? entry.path : null;
       return;
     }
 
@@ -1878,6 +1894,7 @@ class AppState {
       await this.loadTab(tab, tab.path, { history: "initial" });
     }
     this.syncWatchers();
+    this.updateDiskSpace();
     this.saveSoon();
   }
 
@@ -3098,10 +3115,12 @@ class AppState {
 
   // ---------- 語言與設定 ----------
   async changeLocale(localeId: string, persist = true) {
+    if (!SUPPORTED_LOCALES.some((item) => item.id === localeId)) return;
     try {
       await ensureLocaleLoaded(localeId);
       await locale.set(localeId);
       this.locale = localeId;
+      if (typeof document !== "undefined") document.documentElement.lang = localeId;
       if (persist) this.saveSoon();
     } catch {
       // keep current locale
@@ -3214,11 +3233,16 @@ class AppState {
 
   setEditingAddress(value: boolean) {
     this.editingAddress = value;
+    if (!value) this.editingPaneId = null;
   }
 
   dispose() {
     for (const unlisten of this.unlisteners) unlisten();
     this.unlisteners = [];
+    if (this.saveTimer) {
+      clearTimeout(this.saveTimer);
+      this.saveTimer = null;
+    }
     if (this.networkRecoveryTimer) {
       clearTimeout(this.networkRecoveryTimer);
       this.networkRecoveryTimer = null;
@@ -3227,6 +3251,8 @@ class AppState {
       clearTimeout(this.diskTimer);
       this.diskTimer = null;
     }
+    for (const timer of this.refreshTimers.values()) clearTimeout(timer);
+    this.refreshTimers.clear();
     if (this.systemThemeQuery && this.systemThemeHandler) {
       this.systemThemeQuery.removeEventListener("change", this.systemThemeHandler);
       this.systemThemeQuery = null;

@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { onMount, tick } from "svelte";
+  import { t } from "svelte-i18n";
   import Icon from "./Icon.svelte";
 
   let {
@@ -24,6 +26,60 @@
 
   let modalEl = $state<HTMLDivElement | null>(null);
   let pinned = $state<{ left: number; top: number; width: number; height: number } | null>(null);
+
+  const FOCUSABLE =
+    'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+  function focusableInModal(): HTMLElement[] {
+    if (!modalEl) return [];
+    return Array.from(modalEl.querySelectorAll<HTMLElement>(FOCUSABLE)).filter(
+      (el) => el.offsetParent !== null || el === document.activeElement
+    );
+  }
+
+  // 對話框開啟時把焦點移入內容區，關閉時還原到原本聚焦的元素
+  onMount(() => {
+    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    void tick().then(() => {
+      if (!modalEl) return;
+      const body = modalEl.querySelector<HTMLElement>(".modal-body");
+      const bodyFocusable = body
+        ? Array.from(body.querySelectorAll<HTMLElement>(FOCUSABLE)).filter(
+            (el) => el.offsetParent !== null
+          )
+        : [];
+      const target = bodyFocusable[0] ?? focusableInModal()[0] ?? modalEl;
+      target.focus();
+    });
+    return () => {
+      if (opener && opener.isConnected) opener.focus();
+    };
+  });
+
+  function trapFocus(event: KeyboardEvent) {
+    if (event.key !== "Tab") return;
+    const focusables = focusableInModal();
+    if (focusables.length === 0) {
+      event.preventDefault();
+      modalEl?.focus();
+      return;
+    }
+    const first = focusables[0];
+    const last = focusables[focusables.length - 1];
+    const active = document.activeElement;
+    if (!modalEl?.contains(active)) {
+      event.preventDefault();
+      (event.shiftKey ? last : first).focus();
+      return;
+    }
+    if (event.shiftKey && active === first) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && active === last) {
+      event.preventDefault();
+      first.focus();
+    }
+  }
 
   // 置中的視窗直接改寬高會往兩側長；拖曳時先釘住目前左上角，右下角才會跟著游標
   function startResize(event: PointerEvent) {
@@ -83,10 +139,18 @@
     role="dialog"
     aria-modal="true"
     aria-label={title}
+    tabindex="-1"
+    onkeydown={trapFocus}
   >
     <header class="modal-header">
       <h2>{title}</h2>
-      <button type="button" class="icon-btn" onclick={() => onClose?.()} aria-label="close">
+      <button
+        type="button"
+        class="icon-btn"
+        onclick={() => onClose?.()}
+        aria-label={$t("common.close")}
+        title={$t("common.close")}
+      >
         <Icon name="x" size={16} />
       </button>
     </header>
@@ -128,6 +192,7 @@
     border-radius: var(--radius-lg);
     box-shadow: var(--shadow-lg);
     overflow: hidden;
+    outline: none;
     animation: pop-in 160ms cubic-bezier(0.2, 0.9, 0.3, 1.1);
   }
 

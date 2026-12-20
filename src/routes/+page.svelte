@@ -19,6 +19,17 @@
     return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target.isContentEditable;
   }
 
+  /// 焦點在按鈕、連結等互動元件上時，單鍵快捷鍵（Space、Delete、F2…）應交給該元件處理
+  function isInteractiveControl(target: EventTarget | null): boolean {
+    if (!(target instanceof HTMLElement)) return false;
+    if (isEditable(target)) return true;
+    return Boolean(
+      target.closest(
+        "button, a[href], summary, [role='button'], [role='tab'], [role='menuitem'], [role='option'], [role='checkbox'], [role='radio']"
+      )
+    );
+  }
+
   function focusFilter() {
     const input = document.querySelector<HTMLInputElement>(".pane.active .filter-input");
     if (input) {
@@ -47,6 +58,7 @@
 
     const mod = event.metaKey || event.ctrlKey;
     const key = event.key;
+    if (!mod && !event.altKey && isInteractiveControl(event.target)) return;
     const lower = key.toLowerCase();
     const paneId = app.activePaneId;
     const tab = app.getActiveTab();

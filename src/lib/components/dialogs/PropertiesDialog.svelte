@@ -72,7 +72,9 @@
           {#if statsLoading}
             {$t("dialog.propCalculating")}
           {:else if dirStats}
-            {formatSize(dirStats.size)}（{dirStats.size.toLocaleString()} bytes）
+            {$t("dialog.propSizeWithBytes", {
+              values: { size: formatSize(dirStats.size), bytes: dirStats.size.toLocaleString() },
+            })}
           {:else}
             —
           {/if}
@@ -82,14 +84,20 @@
           {#if statsLoading}
             {$t("dialog.propCalculating")}
           {:else if dirStats}
-            {dirStats.files.toLocaleString()} {$t("dialog.propFiles")}、{dirStats.folders.toLocaleString()} {$t("dialog.propFolders")}
+            {$t("dialog.propContentsSummary", {
+              values: { files: dirStats.files.toLocaleString(), folders: dirStats.folders.toLocaleString() },
+            })}
           {:else}
             —
           {/if}
         </dd>
       {:else}
         <dt>{$t("dialog.propSize")}</dt>
-        <dd>{formatSize(info.size)}（{info.size.toLocaleString()} bytes）</dd>
+        <dd>
+          {$t("dialog.propSizeWithBytes", {
+            values: { size: formatSize(info.size), bytes: info.size.toLocaleString() },
+          })}
+        </dd>
       {/if}
       {#if info.created != null}
         <dt>{$t("dialog.propCreated")}</dt>

@@ -322,8 +322,9 @@
         searchTimer = null;
       }
       searchSeq++;
+      deadError ??= new Error("xlsx preview closed");
+      rejectAll(deadError);
       request = null;
-      waiting.clear();
       worker.terminate();
     };
   });

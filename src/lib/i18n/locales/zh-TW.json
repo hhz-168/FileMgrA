@@ -68,7 +68,8 @@
     "undo": "復原",
     "resizeColumns": "調整欄寬",
     "resizeRows": "調整列高",
-    "resizeColumnWidth": "拖拉調整欄寬"
+    "resizeColumnWidth": "拖拉調整欄寬",
+    "paneLabel": "窗格 {index}"
   },
   "sidebar": {
     "places": "位置",
@@ -174,6 +175,8 @@
     "propPath": "路徑",
     "propType": "類型",
     "propSize": "大小",
+    "propSizeWithBytes": "{size}（{bytes} 位元組）",
+    "propContentsSummary": "{files} 個檔案、{folders} 個資料夾",
     "propCreated": "建立時間",
     "propModified": "修改時間",
     "propAccessed": "存取時間",
@@ -275,6 +278,8 @@
     "previewRenderFailed": "無法解析此文件",
     "previewPrev": "上一頁",
     "previewNext": "下一頁",
+    "previewPrevFile": "上一個檔案",
+    "previewNextFile": "下一個檔案",
     "previewPageOf": "{current} / {total}",
     "previewPages": "共 {count} 頁",
     "previewSlides": "共 {count} 張",
@@ -347,6 +352,8 @@
     "refresh": "重新整理",
     "editAddress": "編輯路徑",
     "selection": "選取",
+    "page": "翻頁移動選取",
+    "typeAhead": "輸入字母或數字快速選取檔案",
     "selectAll": "全選",
     "open": "開啟選取項目",
     "operations": "檔案操作",
@@ -447,6 +454,12 @@
     "WATCH_FAILED": "目錄監控失敗",
     "NETWORK_OFFLINE": "無法連線至網路位置「{path}」（網路可能已中斷）",
     "CONFIG_ERROR": "設定檔錯誤",
+    "CLIPBOARD_FAILED": "無法存取系統剪貼簿",
+    "KEYRING_FAILED": "無法存取系統憑證儲存區",
+    "PRINT_FAILED": "列印失敗",
+    "SHELL_MENU_FAILED": "無法開啟系統右鍵選單",
+    "UNSUPPORTED": "不支援此操作",
+    "LIMIT_EXCEEDED": "超過允許的大小上限",
     "UNKNOWN": "發生未預期的錯誤"
   },
   "drag": {

@@ -95,12 +95,32 @@
     return null;
   });
 
+  const previewList = $derived.by(() => {
+    const pane = app.getActivePane();
+    const tab = app.getActiveTabByPane(pane);
+    if (!pane || !tab) return [];
+    return app.getDisplayEntries(tab).filter((item) => isPreviewableEntry(item));
+  });
+  const previewIndex = $derived(
+    previewPath ? previewList.findIndex((entry) => entry.path === previewPath) : -1
+  );
+
+  function stepPreview(delta: number) {
+    if (previewList.length < 2 || previewIndex < 0) return;
+    const pane = app.getActivePane();
+    const tab = app.getActiveTabByPane(pane);
+    if (!pane || !tab) return;
+    const next = previewList[(previewIndex + delta + previewList.length) % previewList.length];
+    if (next) app.selectEntry(pane.id, tab, next);
+  }
+
   const visible = $derived(
     previewPath !== null && previewPath !== dismissedPath && !app.dragActive
   );
 
   $effect(() => {
-    if (previewPath === null && dismissedPath !== null) dismissedPath = null;
+    // 關閉後若切換到其它檔案（或取消選取），要忘掉先前被關閉的路徑，否則之後再選回同一個檔案就不會再開啟預覽
+    if (dismissedPath !== null && previewPath !== dismissedPath) dismissedPath = null;
   });
 
   function computeSide() {
@@ -318,6 +338,29 @@
     <header class="preview-head">
       <span class="preview-icon"><Icon name="eye" size={14} /></span>
       <span class="preview-title" title={previewPath}>{previewName}</span>
+      {#if previewList.length > 1}
+        <span class="preview-counter" aria-live="polite">
+          {previewIndex + 1} / {previewList.length}
+        </span>
+        <button
+          type="button"
+          class="icon-btn tiny"
+          aria-label={$t("dialog.previewPrevFile")}
+          title={$t("dialog.previewPrevFile")}
+          onclick={() => stepPreview(-1)}
+        >
+          <Icon name="chevron-left" size={14} />
+        </button>
+        <button
+          type="button"
+          class="icon-btn tiny"
+          aria-label={$t("dialog.previewNextFile")}
+          title={$t("dialog.previewNextFile")}
+          onclick={() => stepPreview(1)}
+        >
+          <Icon name="chevron-right" size={14} />
+        </button>
+      {/if}
       <button
         type="button"
         class="icon-btn tiny"
@@ -484,6 +527,14 @@
     font-size: 12.5px;
     font-weight: 600;
     color: var(--text);
+  }
+
+  .preview-counter {
+    flex: none;
+    font-size: 11px;
+    color: var(--text-faint);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
   }
 
   .preview-body {

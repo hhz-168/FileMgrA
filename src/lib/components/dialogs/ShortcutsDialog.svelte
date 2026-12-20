@@ -24,6 +24,8 @@
         { keys: ["Enter"], labelKey: "shortcuts.open" },
         { keys: ["Space"], labelKey: "shortcuts.preview" },
         { keys: ["Home", "End"], labelKey: "shortcuts.selection" },
+        { keys: ["PgUp", "PgDn"], labelKey: "shortcuts.page" },
+        { keys: ["A–Z"], labelKey: "shortcuts.typeAhead" },
       ],
     },
     {

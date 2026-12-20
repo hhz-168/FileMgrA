@@ -40,6 +40,8 @@
   let pointerDragging = false;
   const thumbRequested = new Set<string>();
   let thumbTimer: ReturnType<typeof setTimeout> | null = null;
+  let typeBuffer = "";
+  let typeTimer: ReturnType<typeof setTimeout> | null = null;
   let lastScrollKey = "";
 
   const isGrid = $derived(app.viewMode === "grid");
@@ -188,8 +190,11 @@
         if (!keys.has(key)) thumbRequested.delete(key);
       }
     }
+    if (thumbTimer) {
+      clearTimeout(thumbTimer);
+      thumbTimer = null;
+    }
     if (wanted.length === 0) return;
-    if (thumbTimer) clearTimeout(thumbTimer);
     thumbTimer = setTimeout(() => {
       thumbTimer = null;
       for (const entry of wanted) {
@@ -208,6 +213,12 @@
           });
       }
     }, 70);
+    return () => {
+      if (thumbTimer) {
+        clearTimeout(thumbTimer);
+        thumbTimer = null;
+      }
+    };
   });
 
   function handleScroll(event: Event) {
@@ -270,6 +281,39 @@
   function handleKeydown(event: KeyboardEvent) {
     if (event.ctrlKey || event.metaKey || event.altKey) return;
     app.activatePane(paneId);
+    // 焦點在清單內的按鈕（例如欄位排序）或輸入框時，Enter／Space／文字輸入交給該元件處理
+    const fromControl =
+      event.target instanceof HTMLElement &&
+      Boolean(event.target.closest("button, input, textarea, select, .rename-input"));
+    // 輸入字母／數字快速跳到以該前綴開頭的檔案（類似 Windows 檔案總管）
+    if (!fromControl && event.key.length === 1 && event.key !== " ") {
+      event.preventDefault();
+      typeBuffer += event.key.toLowerCase();
+      if (typeTimer) clearTimeout(typeTimer);
+      typeTimer = setTimeout(() => {
+        typeBuffer = "";
+        typeTimer = null;
+      }, 700);
+      const list = entries;
+      if (list.length === 0) return;
+      // 連按同一字元時，改用單一字元在符合的項目之間循環（例如一直按 s 切換所有 s 開頭的檔案）
+      const repeated =
+        typeBuffer.length > 1 && [...typeBuffer].every((ch) => ch === typeBuffer[0]);
+      const query = repeated ? typeBuffer[0] : typeBuffer;
+      const focusedIndex = list.findIndex((item) => item.path === tab.focusPath);
+      const current = focusedIndex >= 0 ? list[focusedIndex] : null;
+      if (!repeated && current?.name.toLowerCase().startsWith(query)) return;
+      let found = -1;
+      for (let step = 1; step <= list.length; step++) {
+        const index = (focusedIndex + step + list.length) % list.length;
+        if (list[index].name.toLowerCase().startsWith(query)) {
+          found = index;
+          break;
+        }
+      }
+      if (found !== -1) app.focusPath(paneId, tab, list[found].path);
+      return;
+    }
     if (isGrid && (event.key === "ArrowLeft" || event.key === "ArrowRight")) {
       event.preventDefault();
       void app.moveFocus(paneId, tab, event.key === "ArrowRight" ? 1 : -1);
@@ -285,7 +329,16 @@
     } else if (event.key === "End") {
       event.preventDefault();
       app.focusEdge(paneId, tab, "end");
+    } else if (event.key === "PageDown" || event.key === "PageUp") {
+      event.preventDefault();
+      const rowsPerPage = Math.max(
+        1,
+        Math.floor((viewportHeight - HEADER_HEIGHT) / (isGrid ? GRID_CELL_H : ROW_HEIGHT)) - 1
+      );
+      const step = isGrid ? gridCols * rowsPerPage : rowsPerPage;
+      void app.moveFocus(paneId, tab, event.key === "PageDown" ? step : -step);
     } else if (event.key === "Enter") {
+      if (fromControl) return;
       event.preventDefault();
       const entry = entries.find((item) => item.path === tab.focusPath);
       if (entry) void app.openEntry(tab, entry);
@@ -295,6 +348,7 @@
         app.goUp(tab);
       }
     } else if (event.key === " ") {
+      if (fromControl) return;
       const entry = entries.find((item) => item.path === tab.focusPath);
       if (entry && !entry.isDir) {
         event.preventDefault();
@@ -462,6 +516,7 @@
   onDestroy(() => {
     removePointerDragListeners();
     if (thumbTimer) clearTimeout(thumbTimer);
+    if (typeTimer) clearTimeout(typeTimer);
     document.body.classList.remove("dragging-files");
     if (pointerDragging) app.endPathDrag();
   });

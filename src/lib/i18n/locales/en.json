@@ -68,7 +68,8 @@
     "undo": "Undo",
     "resizeColumns": "Resize columns",
     "resizeRows": "Resize rows",
-    "resizeColumnWidth": "Drag to resize column"
+    "resizeColumnWidth": "Drag to resize column",
+    "paneLabel": "Pane {index}"
   },
   "sidebar": {
     "places": "Places",
@@ -174,6 +175,8 @@
     "propPath": "Path",
     "propType": "Type",
     "propSize": "Size",
+    "propSizeWithBytes": "{size} ({bytes} bytes)",
+    "propContentsSummary": "{files} files, {folders} folders",
     "propCreated": "Created",
     "propModified": "Modified",
     "propAccessed": "Accessed",
@@ -275,6 +278,8 @@
     "previewRenderFailed": "Unable to read this document",
     "previewPrev": "Previous",
     "previewNext": "Next",
+    "previewPrevFile": "Previous file",
+    "previewNextFile": "Next file",
     "previewPageOf": "{current} / {total}",
     "previewPages": "{count} pages",
     "previewSlides": "{count} slides",
@@ -347,6 +352,8 @@
     "refresh": "Refresh",
     "editAddress": "Edit path",
     "selection": "Selection",
+    "page": "Move selection by a page",
+    "typeAhead": "Type letters or numbers to jump to a file",
     "selectAll": "Select all",
     "open": "Open selected item",
     "operations": "File operations",
@@ -447,6 +454,12 @@
     "WATCH_FAILED": "Directory watch failed",
     "NETWORK_OFFLINE": "Cannot reach network location “{path}” (network may be disconnected)",
     "CONFIG_ERROR": "Configuration error",
+    "CLIPBOARD_FAILED": "Cannot access the system clipboard",
+    "KEYRING_FAILED": "Cannot access the system credential store",
+    "PRINT_FAILED": "Printing failed",
+    "SHELL_MENU_FAILED": "Cannot open the system context menu",
+    "UNSUPPORTED": "This operation is not supported",
+    "LIMIT_EXCEEDED": "The allowed size limit was exceeded",
     "UNKNOWN": "An unexpected error occurred"
   },
   "drag": {

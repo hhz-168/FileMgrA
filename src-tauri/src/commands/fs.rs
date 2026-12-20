@@ -807,7 +807,14 @@ fn run_operation_blocking(
                     }
                     Err(err) => {
                         if !keep_work {
-                            cleanup_partial(&work_path);
+                            if kind == "move" {
+                                // 移動在覆寫前已把來源搬到暫存路徑；替換目標失敗時必須還原來源，
+                                // 絕不能刪掉 work_path（否則原始檔案會連同新舊內容一起遺失）。
+                                // 若還原本身也失敗，保留暫存檔不動，至少不讓資料消失。
+                                let _ = fs::rename(&work_path, &src);
+                            } else {
+                                cleanup_partial(&work_path);
+                            }
                         }
                         result.failed.push(Failure {
                             path: source.clone(),
