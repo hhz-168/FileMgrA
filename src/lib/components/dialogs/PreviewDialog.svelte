@@ -5,7 +5,13 @@
   import { app } from "$lib/state/app.svelte";
   import type { AppError, PreviewData } from "$lib/types";
   import { formatSize } from "$lib/utils";
-  import { docLoadGate, isDocKind } from "$lib/preview/fileBytes";
+  import {
+    directImageUrl,
+    docLoadGate,
+    imageExtFromPath,
+    isDocKind,
+    preloadImage,
+  } from "$lib/preview/fileBytes";
   import Icon from "../Icon.svelte";
   import DocumentPreview from "../DocumentPreview.svelte";
   import Modal from "../Modal.svelte";
@@ -42,20 +48,55 @@
     data = null;
     dataPath = null;
     armedPath = null;
-    api
-      .readPreview(target, 1100)
-      .then((result) => {
-        if (seq !== loadSeq) return;
-        data = result;
-        dataPath = target;
-        loading = false;
-      })
-      .catch((err) => {
-        if (seq !== loadSeq) return;
-        error = toAppError(err);
-        errorPath = target;
-        loading = false;
+    const controller = new AbortController();
+
+    const loadBackend = () => {
+      if (seq !== loadSeq || controller.signal.aborted) return;
+      api
+        .readPreview(target, 1100)
+        .then(async (result) => {
+          if (seq !== loadSeq || controller.signal.aborted) return;
+          if (result.kind === "image" && result.dataUrl) {
+            const ok = await preloadImage(result.dataUrl, controller.signal);
+            if (seq !== loadSeq || controller.signal.aborted) return;
+            if (!ok) throw new Error("image decode failed");
+          }
+          data = result;
+          dataPath = target;
+          loading = false;
+        })
+        .catch((err) => {
+          if (seq !== loadSeq || controller.signal.aborted) return;
+          error = toAppError(err);
+          errorPath = target;
+          loading = false;
+        });
+    };
+
+    // 本機常見圖片直接以 asset 協定載入原檔並先完成解碼，避免經過後端縮圖與 IPC 延遲
+    const direct = directImageUrl(target, imageExtFromPath(target));
+    if (direct) {
+      void preloadImage(direct, controller.signal).then((ok) => {
+        if (seq !== loadSeq || controller.signal.aborted) return;
+        if (!ok) {
+          loadBackend();
+          return;
+        }
+        void api
+          .getFileInfo(target)
+          .catch(() => null)
+          .then((info) => {
+            if (seq !== loadSeq || controller.signal.aborted) return;
+            data = { kind: "image", dataUrl: direct, size: info?.size ?? 0, truncated: false };
+            dataPath = target;
+            loading = false;
+          });
       });
+      return () => controller.abort();
+    }
+
+    loadBackend();
+    return () => controller.abort();
   });
 </script>
 

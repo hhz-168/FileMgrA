@@ -649,6 +649,63 @@ pub async fn open_default(app: AppHandle, path: String) -> AppResult<()> {
 }
 
 #[tauri::command]
+pub async fn print_file(path: String) -> AppResult<()> {
+    let print_path = if crate::commands::sftp::is_sftp_path(&path) {
+        if let Ok(Some(true)) = crate::commands::sftp::is_remote_dir(&path).await {
+            return Err(AppError::new("NOT_SUPPORTED", "無法列印遠端資料夾"));
+        }
+        crate::commands::sftp::materialize_local(&path)
+            .await?
+            .to_string_lossy()
+            .into_owned()
+    } else {
+        path
+    };
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows::Win32::UI::Shell::ShellExecuteW;
+        use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
+        use windows::core::PCWSTR;
+        let wide = |s: &str| -> Vec<u16> {
+            std::ffi::OsStr::new(s)
+                .encode_wide()
+                .chain(std::iter::once(0))
+                .collect()
+        };
+        let verb = wide("print");
+        let file = wide(&print_path);
+        let result = unsafe {
+            ShellExecuteW(
+                None,
+                PCWSTR(verb.as_ptr()),
+                PCWSTR(file.as_ptr()),
+                PCWSTR::null(),
+                PCWSTR::null(),
+                SW_HIDE,
+            )
+        };
+        if result.0 as isize <= 32 {
+            return Err(AppError::new(
+                "PRINT_FAILED",
+                format!("ShellExecute print failed: {}", result.0 as isize),
+            ));
+        }
+        Ok(())
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        Command::new("lp")
+            .arg(&print_path)
+            .spawn()
+            .map_err(|err| AppError::new("PRINT_FAILED", format!("lp: {err}")))?;
+        Ok(())
+    }
+}
+
+#[tauri::command]
 pub fn reveal_in_file_manager(app: AppHandle, path: String) -> AppResult<()> {
     if crate::commands::sftp::is_sftp_path(&path) {
         return Err(AppError::new(

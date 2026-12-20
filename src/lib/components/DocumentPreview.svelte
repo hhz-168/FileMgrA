@@ -90,11 +90,11 @@
   <div class="doc-state"></div>
 {:else if kind === "xlsx"}
   {#key bytes}
-    <XlsxView {bytes} onError={handleError} />
+    <XlsxView {bytes} {path} onError={handleError} />
   {/key}
 {:else}
   {#key bytes}
-    <SandboxedDoc {kind} {bytes} onError={handleError} />
+    <SandboxedDoc {kind} {bytes} {path} onError={handleError} />
   {/key}
 {/if}
 

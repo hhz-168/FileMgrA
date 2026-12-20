@@ -48,6 +48,7 @@ pub fn run() {
             commands::launchers::open_in_terminal,
             commands::launchers::open_with_launcher,
             commands::launchers::open_default,
+            commands::launchers::print_file,
             commands::launchers::reveal_in_file_manager,
             commands::network::list_network_locations,
             commands::network::save_network_location,

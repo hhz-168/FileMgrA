@@ -6,7 +6,13 @@
   import { app } from "$lib/state/app.svelte";
   import type { AppError, PreviewData } from "$lib/types";
   import { formatSize, isPreviewableEntry } from "$lib/utils";
-  import { docKindForExt, docLoadGate, isDocKind } from "$lib/preview/fileBytes";
+  import {
+    directImageUrl,
+    docKindForExt,
+    docLoadGate,
+    isDocKind,
+    preloadImage,
+  } from "$lib/preview/fileBytes";
   import DocumentPreview from "./DocumentPreview.svelte";
   import Icon from "./Icon.svelte";
 
@@ -80,6 +86,14 @@
     return previewCache.get(path) ?? null;
   });
   const currentError = $derived(error && errorPath === previewPath ? error : null);
+  // 切換到下一個檔案時保留上一張已解碼的圖片，等新圖片解碼完成再整張替換，避免空白閃爍。
+  // 文件類必須等新資料到手才渲染（避免用舊資料搭配新路徑）。
+  const shownData = $derived.by(() => {
+    if (currentData) return currentData;
+    if (currentError || waitingForClick) return null;
+    if (data && (data.kind === "image" || data.kind === "text")) return data;
+    return null;
+  });
 
   const visible = $derived(
     previewPath !== null && previewPath !== dismissedPath && !app.dragActive
@@ -116,9 +130,8 @@
   $effect(() => {
     const path = previewPath;
     const waiting = waitingForClick;
+    const entry = previewEntry;
     const mySeq = ++loadSeq;
-    data = null;
-    dataPath = null;
     error = null;
     errorPath = null;
     spinnerVisible = false;
@@ -131,29 +144,64 @@
       dataPath = path;
       return;
     }
-    // 本機檔案的 readPreview 很快，延遲顯示 spinner 可避免切換選取時閃一下
+
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | null = null;
     const spinnerTimer = setTimeout(() => {
       if (mySeq === loadSeq) spinnerVisible = true;
     }, 140);
-    const timer = setTimeout(() => {
+
+    const applyResult = (result: PreviewData) => {
+      if (mySeq !== loadSeq || controller.signal.aborted) return;
+      clearTimeout(spinnerTimer);
+      cachePreview(path, result);
+      data = result;
+      dataPath = path;
+      spinnerVisible = false;
+    };
+
+    const loadBackend = () => {
+      if (mySeq !== loadSeq || controller.signal.aborted) return;
       api
         .readPreview(path, 900)
-        .then((result) => {
-          if (mySeq !== loadSeq) return;
-          cachePreview(path, result);
-          data = result;
-          dataPath = path;
-          spinnerVisible = false;
+        .then(async (result) => {
+          if (mySeq !== loadSeq || controller.signal.aborted) return;
+          if (result.kind === "image" && result.dataUrl) {
+            const ok = await preloadImage(result.dataUrl, controller.signal);
+            if (mySeq !== loadSeq || controller.signal.aborted) return;
+            if (!ok) throw new Error("image decode failed");
+          }
+          applyResult(result);
         })
         .catch((err) => {
-          if (mySeq !== loadSeq) return;
+          if (mySeq !== loadSeq || controller.signal.aborted) return;
           error = toAppError(err);
           errorPath = path;
           spinnerVisible = false;
         });
-    }, 60);
+    };
+
+    // 本機常見圖片讓 WebView 直接以 asset 協定載入原檔，不需等後端縮圖與 IPC
+    const direct = entry && entry.path === path ? directImageUrl(path, entry.extension) : null;
+    if (direct && entry) {
+      const result: PreviewData = {
+        kind: "image",
+        dataUrl: direct,
+        size: entry.size,
+        truncated: false,
+      };
+      void preloadImage(direct, controller.signal).then((ok) => {
+        if (mySeq !== loadSeq || controller.signal.aborted) return;
+        if (ok) applyResult(result);
+        else loadBackend();
+      });
+    } else {
+      // 其他類型走後端預覽；短延遲合併連續選取，避免快速切換時反覆觸發
+      timer = setTimeout(loadBackend, 45);
+    }
     return () => {
-      clearTimeout(timer);
+      controller.abort();
+      if (timer) clearTimeout(timer);
       clearTimeout(spinnerTimer);
     };
   });
@@ -300,12 +348,12 @@
         <div class="preview-state error">
           {translateError(currentError, $t)}
         </div>
-      {:else if currentData?.kind === "image"}
+      {:else if shownData?.kind === "image"}
         <div class="preview-image-wrap">
-          <img src={currentData.dataUrl} alt={previewName} draggable="false" />
+          <img src={shownData.dataUrl} alt={previewName} draggable="false" />
         </div>
-      {:else if currentData?.kind === "text"}
-        <pre class="preview-text">{currentData.content}</pre>
+      {:else if shownData?.kind === "text"}
+        <pre class="preview-text">{shownData.content}</pre>
       {:else if currentData && isDocKind(currentData.kind)}
         <DocumentPreview kind={currentData.kind} path={previewPath} size={currentData.size} />
       {:else if currentData}

@@ -636,7 +636,11 @@ fn maybe_prune_thumb_cache(cache_file: &Path) {
 }
 
 #[tauri::command]
-pub async fn read_preview(path: String, max_side: Option<u32>) -> AppResult<PreviewData> {
+pub async fn read_preview(
+    app: tauri::AppHandle,
+    path: String,
+    max_side: Option<u32>,
+) -> AppResult<PreviewData> {
     if crate::commands::sftp::is_sftp_path(&path) {
         let info = crate::commands::sftp::get_file_info(&path).await?;
         if info.is_dir {
@@ -716,7 +720,31 @@ pub async fn read_preview(path: String, max_side: Option<u32>) -> AppResult<Prev
 
         if is_image_ext(&ext) {
             let side = max_side.unwrap_or(900).clamp(64, 2048);
+            let cache = cache_path(&app, &p, side);
+            if let Some(cache_file) = &cache
+                && let Ok(cached) = fs::read(cache_file)
+                && !cached.is_empty()
+            {
+                return Ok(PreviewData {
+                    kind: "image".into(),
+                    content: None,
+                    data_url: Some(jpeg_data_url(&cached)),
+                    size: meta.len(),
+                    truncated: false,
+                });
+            }
             if let Some(bytes) = produce_thumbnail(&p, side) {
+                if let Some(cache_file) = &cache {
+                    let tmp = cache_file.with_extension(format!("jpg.tmp-{}", std::process::id()));
+                    if fs::write(&tmp, &bytes).is_ok() {
+                        if fs::rename(&tmp, cache_file).is_err() {
+                            let _ = fs::remove_file(&tmp);
+                        }
+                    } else {
+                        let _ = fs::remove_file(&tmp);
+                    }
+                    maybe_prune_thumb_cache(cache_file);
+                }
                 return Ok(PreviewData {
                     kind: "image".into(),
                     content: None,

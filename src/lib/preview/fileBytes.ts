@@ -1,3 +1,4 @@
+import { convertFileSrc } from "@tauri-apps/api/core";
 import { api } from "$lib/api";
 import { isNetworkPath } from "$lib/utils";
 
@@ -56,6 +57,61 @@ export function maxBytesFor(kind: DocKind): number {
 /// 遠端每批小一點，讓主視窗的目錄列表等請求能穿插進同一條連線
 export function chunkSizeFor(path: string): number {
   return isNetworkPath(path) ? 1024 * 1024 : 2 * 1024 * 1024;
+}
+
+/// WebView 可原生解碼的圖片格式
+const DIRECT_IMAGE_EXTS = new Set(["png", "jpg", "jpeg", "gif", "webp", "bmp", "avif"]);
+
+/// 本機常見圖片直接走 asset 協定讓 WebView 解碼，省去 IPC 傳輸與後端重新編碼時間
+export function directImageUrl(path: string, ext: string | null | undefined): string | null {
+  const lower = (ext ?? "").toLowerCase();
+  if (!DIRECT_IMAGE_EXTS.has(lower)) return null;
+  if (isNetworkPath(path) || /^[a-z][a-z0-9+.-]*:\/\//i.test(path)) return null;
+  try {
+    return convertFileSrc(path);
+  } catch {
+    return null;
+  }
+}
+
+export function imageExtFromPath(path: string): string {
+  const name = path.split(/[\\/]/).pop() ?? "";
+  const dot = name.lastIndexOf(".");
+  return dot > 0 ? name.slice(dot + 1).toLowerCase() : "";
+}
+
+/// 先讓瀏覽器完成解碼再切換畫面，避免圖片出現時空白閃一下；回傳是否解碼成功
+export function preloadImage(url: string, signal?: AbortSignal): Promise<boolean> {
+  return new Promise((resolve) => {
+    if (signal?.aborted) {
+      resolve(false);
+      return;
+    }
+    const img = new Image();
+    let settled = false;
+    const done = (ok: boolean) => {
+      if (settled) return;
+      settled = true;
+      img.onload = null;
+      img.onerror = null;
+      signal?.removeEventListener("abort", onAbort);
+      resolve(ok);
+    };
+    const onAbort = () => {
+      img.src = "";
+      done(false);
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+    img.onload = () => done(true);
+    img.onerror = () => done(false);
+    img.src = url;
+    void img.decode?.().then(
+      () => done(true),
+      () => {
+        if (img.complete && img.naturalWidth === 0) done(false);
+      }
+    );
+  });
 }
 
 export class PreviewAborted extends Error {
