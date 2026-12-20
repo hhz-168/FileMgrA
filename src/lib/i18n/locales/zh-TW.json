@@ -69,7 +69,9 @@
     "resizeColumns": "調整欄寬",
     "resizeRows": "調整列高",
     "resizeColumnWidth": "拖拉調整欄寬",
-    "paneLabel": "窗格 {index}"
+    "paneLabel": "窗格 {index}",
+    "newFolder": "新增資料夾",
+    "newFolderTitle": "新增資料夾（{shortcut}）"
   },
   "sidebar": {
     "places": "位置",

@@ -69,7 +69,9 @@
     "resizeColumns": "Resize columns",
     "resizeRows": "Resize rows",
     "resizeColumnWidth": "Drag to resize column",
-    "paneLabel": "Pane {index}"
+    "paneLabel": "Pane {index}",
+    "newFolder": "New Folder",
+    "newFolderTitle": "New Folder ({shortcut})"
   },
   "sidebar": {
     "places": "Places",

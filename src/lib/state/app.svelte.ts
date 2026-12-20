@@ -3054,6 +3054,7 @@ class AppState {
       {
         label: t("context.newFolder"),
         icon: "folder-plus",
+        shortcut: `${mod}Shift+N`,
         action: () => void this.newFolder(paneId),
       },
       {

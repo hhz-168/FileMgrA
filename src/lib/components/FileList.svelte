@@ -24,6 +24,8 @@
   const HEADER_HEIGHT = 28;
   const GRID_CELL_W = 104;
   const GRID_CELL_H = 108;
+  // 圖示檢視右側固定保留的空白帶寬度，讓格子填滿畫面時仍有空白可右鍵（新增資料夾）
+  const GRID_RIGHT_GUTTER = 36;
   const IMAGE_EXTS = [
     "png", "jpg", "jpeg", "gif", "webp", "bmp", "heic", "heif", "tiff", "tif", "avif",
     "mp4", "mov", "m4v", "webm", "mkv", "avi", "mpg", "mpeg", "pdf",
@@ -82,7 +84,13 @@
   const gridCols = $derived(
     Math.max(1, Math.floor(Math.max(viewportWidth, GRID_CELL_W) / GRID_CELL_W))
   );
-  const gridCellWidth = $derived(viewportWidth > 0 ? viewportWidth / gridCols : GRID_CELL_W);
+  // 極窄窗格先顧及格子可用寬度，不強留空白帶
+  const gridRightGutter = $derived(
+    viewportWidth >= GRID_CELL_W + GRID_RIGHT_GUTTER ? GRID_RIGHT_GUTTER : 0
+  );
+  const gridCellWidth = $derived(
+    viewportWidth > 0 ? (viewportWidth - gridRightGutter) / gridCols : GRID_CELL_W
+  );
   const gridRowCount = $derived(Math.ceil(entries.length / gridCols));
   const gridTotalHeight = $derived(gridRowCount * GRID_CELL_H);
   const gridStartRow = $derived(Math.max(0, Math.floor(scrollTop / GRID_CELL_H) - 2));

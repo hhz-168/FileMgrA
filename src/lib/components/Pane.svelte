@@ -2,7 +2,7 @@
   import { onDestroy } from "svelte";
   import { t } from "svelte-i18n";
   import { translateError } from "$lib/i18n";
-  import { app, titleForTab } from "$lib/state/app.svelte";
+  import { app, modKeyLabel, titleForTab } from "$lib/state/app.svelte";
   import type { Pane } from "$lib/types";
   import {
     COMPUTER_PATH,
@@ -34,6 +34,7 @@
   let draggingTabId: string | null = null;
   let loadingVisible = $state(false);
   let loadingTimer: ReturnType<typeof setTimeout> | null = null;
+  const newFolderShortcut = `${modKeyLabel()}Shift+N`;
   const tab = $derived(app.getActiveTabByPane(pane));
   // 載入中先顯示目標路徑，讓使用者知道正在切換到哪裡
   const displayPath = $derived(tab ? (tab.pendingPath ?? tab.path) : "");
@@ -301,6 +302,19 @@
         onclick={() => void app.refreshTab(tab)}
       >
         <Icon name="refresh" size={15} />
+      </button>
+      <!-- 圖示檢視可能被項目填滿而沒有空白可右鍵，改由工具列提供常駐的新增資料夾入口 -->
+      <button
+        type="button"
+        class="icon-btn new-folder-btn"
+        title={$t("toolbar.newFolderTitle", {
+          values: { shortcut: newFolderShortcut },
+        })}
+        aria-label={$t("toolbar.newFolder")}
+        disabled={isComputerPath(tab.path)}
+        onclick={() => void app.newFolder(pane.id)}
+      >
+        <Icon name="folder-plus" size={16} />
       </button>
 
       {#if app.editingAddress && app.editingPaneId === pane.id}
