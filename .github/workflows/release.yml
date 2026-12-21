@@ -50,7 +50,9 @@ jobs:
       - name: Cache Rust
         uses: swatinem/rust-cache@v2
         with:
-          workspaces: "./src-tauri -> target"
+          workspaces: |
+            ./src-tauri -> target
+            ./searchd -> target
 
       - name: Install Linux dependencies
         if: matrix.platform == 'ubuntu-22.04'

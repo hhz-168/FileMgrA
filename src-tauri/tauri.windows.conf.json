@@ -1,0 +1,10 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "build": {
+    "beforeDevCommand": "node scripts/prepare-searchd.mjs && pnpm dev",
+    "beforeBuildCommand": "node scripts/prepare-searchd.mjs && pnpm build"
+  },
+  "bundle": {
+    "externalBin": ["binaries/filemgr-searchd"]
+  }
+}
