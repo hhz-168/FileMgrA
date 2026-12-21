@@ -434,7 +434,7 @@ fn mount_impl(_app: &AppHandle, location: &NetworkLocation) -> AppResult<String>
                 let modified = entry
                     .metadata()
                     .and_then(|m| m.modified())
-                    .unwrap_or(UNIX_EPOCH);
+                    .unwrap_or(std::time::UNIX_EPOCH);
                 if best.as_ref().map(|(t, _)| modified > *t).unwrap_or(true) {
                     best = Some((modified, path));
                 }
