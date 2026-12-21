@@ -31,8 +31,8 @@ jobs:
       - name: Setup pnpm
         uses: pnpm/action-setup@v4
         with:
-          # 與本機開發使用的 pnpm 版本一致（package.json 未使用 packageManager 欄位，避免 pnpm 12 改寫鎖檔）
-          version: 12.25.1
+          # 與 pnpm-lock.yaml（lockfileVersion 9.0）相容的版本；pnpm 12 會因未核准的 build script 直接失敗
+          version: 10
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -72,11 +72,15 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Prepare Apple API Key
-        if: matrix.platform == 'macos-latest' && env.APPLE_API_KEY_P8 != ''
+        if: matrix.platform == 'macos-latest'
         env:
           APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
           APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
         run: |
+          if [ -z "$APPLE_API_KEY_P8" ] || [ -z "$APPLE_API_KEY" ]; then
+            echo "未設定 APPLE_API_KEY / APPLE_API_KEY_P8，略過公證金鑰準備"
+            exit 0
+          fi
           mkdir -p "$HOME/private_keys"
           KEY_PATH="$HOME/private_keys/AuthKey_${APPLE_API_KEY}.p8"
           printf '%s' "$APPLE_API_KEY_P8" > "$KEY_PATH"
