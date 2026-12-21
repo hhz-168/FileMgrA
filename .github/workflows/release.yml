@@ -71,10 +71,26 @@ jobs:
       - name: Install frontend dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Prepare Apple API Key
+        if: matrix.platform == 'macos-latest' && env.APPLE_API_KEY_P8 != ''
+        env:
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+        run: |
+          mkdir -p "$HOME/private_keys"
+          KEY_PATH="$HOME/private_keys/AuthKey_${APPLE_API_KEY}.p8"
+          printf '%s' "$APPLE_API_KEY_P8" > "$KEY_PATH"
+          echo "APPLE_API_KEY_PATH=$KEY_PATH" >> "$GITHUB_ENV"
+
       - name: Build and release
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
         with:
           tagName: ${{ github.ref_type == 'tag' && github.ref_name || format('v{0}', github.run_number) }}
           releaseName: "FileMgrA ${{ github.ref_type == 'tag' && github.ref_name || format('v{0}', github.run_number) }}"
@@ -82,16 +98,9 @@ jobs:
             Automated cross-platform build of FileMgrA.
 
             ### Downloads
-            - **macOS**: universal `.dmg` (Apple Silicon + Intel)
+            - **macOS**: universal `.dmg` (Apple Silicon + Intel), code-signed & notarized
             - **Windows**: `.msi` / `.exe` (NSIS)
             - **Linux**: `.deb` / `.AppImage`
-
-            ### macOS note
-            This build is not code-signed or notarized. If macOS reports that the app is damaged or cannot be opened, run:
-
-            ```bash
-            xattr -cr /Applications/FileMgrA.app
-            ```
           releaseDraft: false
           prerelease: false
           args: ${{ matrix.args }}
