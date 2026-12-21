@@ -80,7 +80,7 @@
     },
   ];
 
-  const CURRENT_VERSION = "0.2.1";
+  const CURRENT_VERSION = "0.2.2";
   const RELEASES_URL = "https://github.com/hhz-168/FileMgrA/releases";
   const LATEST_RELEASE_API = "https://api.github.com/repos/hhz-168/FileMgrA/releases/latest";
 
