@@ -148,7 +148,7 @@
       <dt>{$t("app.name")}</dt>
       <dd>{$t("app.tagline")}</dd>
       <dt>{$t("dialog.settingsVersion")}</dt>
-      <dd>0.2.0</dd>
+      <dd>0.2.1</dd>
     </dl>
     <p class="hint">{$t("dialog.settingsSaveLocation")}</p>
   </section>
