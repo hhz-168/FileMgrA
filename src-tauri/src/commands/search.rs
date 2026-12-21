@@ -77,6 +77,9 @@ pub fn search_files(
             "SFTP 遠端位置不支援搜尋，請切換到本機目錄",
         ));
     }
+    if is_computer_path(&root) && !cfg!(target_os = "windows") {
+        return Err(AppError::new("NOT_SUPPORTED", "此位置不支援搜尋"));
+    }
     let cancel = Arc::new(AtomicBool::new(false));
     state
         .cancels
@@ -85,93 +88,169 @@ pub fn search_files(
         .insert(search_id.clone(), cancel.clone());
     let cancels = state.cancels.clone();
 
-    // Windows：若搜尋根目錄位於已索引的 NTFS 磁碟區，走常駐搜尋服務
-    // （首次搜尋會觸發 UAC 啟動；之後直接重用），否則退回傳統目錄掃描。
-    #[cfg(target_os = "windows")]
-    {
-        if let Some(drive) = windows_ntfs_drive(&root) {
-            match locate_daemon_exe() {
-                Some(exe) => {
-                    let app_handle = app.clone();
-                    std::thread::spawn(move || {
-                        native_search(
-                            app_handle,
-                            cancel,
-                            cancels,
-                            search_id,
-                            root,
-                            query,
-                            options,
-                            drive,
-                            exe,
-                        );
-                    });
-                    return Ok(());
-                }
-                None => {
-                    let _ = app.emit(
-                        "search-done",
-                        SearchDone {
-                            search_id: search_id.clone(),
-                            total: 0,
-                            cancelled: false,
-                            error: Some(
-                                "找不到搜尋服務程式 filemgr-searchd.exe（請設定環境變數 FILEMGR_SEARCHD_EXE，或將其放在 FileMgrA 執行檔旁）"
-                                    .to_string(),
-                            ),
-                        },
-                    );
-                    cancels.lock().unwrap().remove(&search_id);
-                    return Ok(());
-                }
-            }
-        }
-    }
-
     std::thread::spawn(move || {
-        legacy_walkdir_search(app, cancel, cancels, search_id, root, query, options);
+        let outcome = if query.trim().is_empty() {
+            Outcome::default()
+        } else if is_computer_path(&root) {
+            search_all_drives(&app, &cancel, &search_id, &query, &options)
+        } else {
+            search_root(
+                &app,
+                &cancel,
+                &search_id,
+                &root,
+                &query,
+                &options,
+                max_results(&options),
+            )
+        };
+        let _ = app.emit(
+            "search-done",
+            SearchDone {
+                search_id: search_id.clone(),
+                total: outcome.total,
+                cancelled: outcome.cancelled,
+                error: outcome.error,
+            },
+        );
+        cancels.lock().unwrap().remove(&search_id);
     });
 
     Ok(())
 }
 
-fn legacy_walkdir_search(
-    app: AppHandle,
-    cancel: Arc<AtomicBool>,
-    cancels: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>,
-    search_id: String,
-    root: String,
-    query: String,
-    options: SearchOptions,
-) {
-    let max_results = if options.max_results == 0 {
+/// 前端「電腦」虛擬檢視的路徑；在此搜尋代表搜尋所有本機磁碟
+const COMPUTER_PATH: &str = "computer://";
+
+fn is_computer_path(root: &str) -> bool {
+    root.trim().eq_ignore_ascii_case(COMPUTER_PATH)
+}
+
+fn max_results(options: &SearchOptions) -> usize {
+    if options.max_results == 0 {
         5000
     } else {
         options.max_results
-    };
+    }
+}
+
+#[derive(Default)]
+struct Outcome {
+    /// 回報給前端的總筆數（索引搜尋可能大於實際傳回的筆數）
+    total: usize,
+    /// 實際送出的筆數，用來控制多磁碟搜尋的總上限
+    emitted: usize,
+    cancelled: bool,
+    error: Option<String>,
+}
+
+/// 單一根目錄搜尋：Windows 上已索引的 NTFS 磁碟區走常駐搜尋服務
+/// （首次搜尋會觸發 UAC 啟動；之後直接重用），否則退回傳統目錄掃描。
+fn search_root(
+    app: &AppHandle,
+    cancel: &Arc<AtomicBool>,
+    search_id: &str,
+    root: &str,
+    query: &str,
+    options: &SearchOptions,
+    limit: usize,
+) -> Outcome {
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(drive) = windows_ntfs_drive(root) {
+            return match locate_daemon_exe() {
+                Some(exe) => native_search(
+                    app, cancel, search_id, root, query, options, drive, &exe, limit,
+                ),
+                None => Outcome {
+                    error: Some(
+                        "找不到搜尋服務程式 filemgr-searchd.exe（請設定環境變數 FILEMGR_SEARCHD_EXE，或將其放在 FileMgrA 執行檔旁）"
+                            .to_string(),
+                    ),
+                    ..Outcome::default()
+                },
+            };
+        }
+    }
+    walkdir_search(app, cancel, search_id, root, query, options, limit)
+}
+
+/// 依序搜尋所有本機磁碟（固定與可移除磁碟，略過網路磁碟與光碟機），合併結果
+fn search_all_drives(
+    app: &AppHandle,
+    cancel: &Arc<AtomicBool>,
+    search_id: &str,
+    query: &str,
+    options: &SearchOptions,
+) -> Outcome {
+    let limit = max_results(options);
+    let mut out = Outcome::default();
+    for root in local_drive_roots() {
+        if is_cancelled(cancel) {
+            out.cancelled = true;
+            break;
+        }
+        let remaining = limit.saturating_sub(out.emitted);
+        if remaining == 0 {
+            break;
+        }
+        let result = search_root(app, cancel, search_id, &root, query, options, remaining);
+        out.total += result.total;
+        out.emitted += result.emitted;
+        if out.error.is_none() {
+            out.error = result.error.map(|err| format!("{root}：{err}"));
+        }
+        if result.cancelled {
+            out.cancelled = true;
+            break;
+        }
+    }
+    out
+}
+
+#[cfg(target_os = "windows")]
+fn local_drive_roots() -> Vec<String> {
+    use windows::Win32::Storage::FileSystem::GetDriveTypeW;
+    use windows::core::PCWSTR;
+
+    const DRIVE_REMOVABLE: u32 = 2;
+    const DRIVE_FIXED: u32 = 3;
+
+    (b'A'..=b'Z')
+        .filter_map(|letter| {
+            let root = format!("{}:\\", letter as char);
+            let wide: Vec<u16> = root.encode_utf16().chain(std::iter::once(0)).collect();
+            let kind = unsafe { GetDriveTypeW(PCWSTR(wide.as_ptr())) };
+            if kind != DRIVE_FIXED && kind != DRIVE_REMOVABLE {
+                return None;
+            }
+            // 讀卡機等沒有插入媒體的可移除磁碟會不存在，略過
+            Path::new(&root).exists().then_some(root)
+        })
+        .collect()
+}
+
+#[cfg(not(target_os = "windows"))]
+fn local_drive_roots() -> Vec<String> {
+    Vec::new()
+}
+
+fn walkdir_search(
+    app: &AppHandle,
+    cancel: &Arc<AtomicBool>,
+    search_id: &str,
+    root: &str,
+    query: &str,
+    options: &SearchOptions,
+    limit: usize,
+) -> Outcome {
     let include_hidden = options.include_hidden;
     let case_sensitive = options.case_sensitive;
 
     let mut batch: Vec<DirEntryInfo> = Vec::new();
-    let mut total = 0usize;
-    let mut cancelled = false;
-    let mut error: Option<String> = None;
+    let mut out = Outcome::default();
 
-    if query.trim().is_empty() {
-        let _ = app.emit(
-            "search-done",
-            SearchDone {
-                search_id: search_id.clone(),
-                total: 0,
-                cancelled: false,
-                error: None,
-            },
-        );
-        cancels.lock().unwrap().remove(&search_id);
-        return;
-    }
-
-    let walker = WalkDir::new(PathBuf::from(&root))
+    let walker = WalkDir::new(PathBuf::from(root))
         .follow_links(false)
         .into_iter()
         .filter_entry(move |entry| {
@@ -180,8 +259,8 @@ fn legacy_walkdir_search(
         });
 
     for entry in walker {
-        if is_cancelled(&cancel) {
-            cancelled = true;
+        if is_cancelled(cancel) {
+            out.cancelled = true;
             break;
         }
         let entry = match entry {
@@ -189,7 +268,7 @@ fn legacy_walkdir_search(
             Err(err) => {
                 // 單一項目權限／讀取錯誤略過，繼續搜尋
                 if err.depth() == 0 {
-                    error = Some(err.to_string());
+                    out.error = Some(err.to_string());
                     break;
                 }
                 continue;
@@ -199,7 +278,7 @@ fn legacy_walkdir_search(
             continue;
         }
         let name = entry.file_name().to_string_lossy();
-        if !matches(&query, &name, case_sensitive) {
+        if !matches(query, &name, case_sensitive) {
             continue;
         }
         let Some(info) = make_entry(entry.path()) else {
@@ -209,17 +288,18 @@ fn legacy_walkdir_search(
             continue;
         }
         batch.push(info);
-        total += 1;
+        out.total += 1;
+        out.emitted += 1;
         if batch.len() >= 50 {
             let _ = app.emit(
                 "search-batch",
                 SearchBatch {
-                    search_id: search_id.clone(),
+                    search_id: search_id.to_string(),
                     entries: std::mem::take(&mut batch),
                 },
             );
         }
-        if total >= max_results {
+        if out.emitted >= limit {
             break;
         }
     }
@@ -228,21 +308,12 @@ fn legacy_walkdir_search(
         let _ = app.emit(
             "search-batch",
             SearchBatch {
-                search_id: search_id.clone(),
+                search_id: search_id.to_string(),
                 entries: batch,
             },
         );
     }
-    let _ = app.emit(
-        "search-done",
-        SearchDone {
-            search_id: search_id.clone(),
-            total,
-            cancelled,
-            error,
-        },
-    );
-    cancels.lock().unwrap().remove(&search_id);
+    out
 }
 
 /// 若 `root` 位於本機 NTFS 固定/可移除磁碟區，回傳其磁碟機代號。
@@ -325,97 +396,56 @@ fn hit_to_entry(hit: &filemgr_searchd::protocol::SearchHit) -> DirEntryInfo {
 #[cfg(target_os = "windows")]
 #[allow(clippy::too_many_arguments)]
 fn native_search(
-    app: AppHandle,
-    cancel: Arc<AtomicBool>,
-    cancels: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>,
-    search_id: String,
-    root: String,
-    query: String,
-    options: SearchOptions,
+    app: &AppHandle,
+    cancel: &Arc<AtomicBool>,
+    search_id: &str,
+    root: &str,
+    query: &str,
+    options: &SearchOptions,
     drive: char,
-    exe: PathBuf,
-) {
+    exe: &Path,
+    limit: usize,
+) -> Outcome {
     use filemgr_searchd::client;
     use filemgr_searchd::protocol::{DEFAULT_PIPE_NAME, Kind, MatchMode, Request, SearchQuery};
     use std::time::Duration;
 
-    let max_results = if options.max_results == 0 {
-        5000
-    } else {
-        options.max_results
+    let fail = |message: String| Outcome {
+        error: Some(message),
+        ..Outcome::default()
     };
-
-    let finish_error = |message: String| {
-        let _ = app.emit(
-            "search-done",
-            SearchDone {
-                search_id: search_id.clone(),
-                total: 0,
-                cancelled: false,
-                error: Some(message),
-            },
-        );
-        cancels.lock().unwrap().remove(&search_id);
-    };
-
-    if query.trim().is_empty() {
-        let _ = app.emit(
-            "search-done",
-            SearchDone {
-                search_id: search_id.clone(),
-                total: 0,
-                cancelled: false,
-                error: None,
-            },
-        );
-        cancels.lock().unwrap().remove(&search_id);
-        return;
-    }
 
     // 首次搜尋：服務未執行時以 UAC 提權啟動；已執行則直接重用。
-    if let Err(err) = client::ensure_daemon(&exe, DEFAULT_PIPE_NAME, Duration::from_secs(180)) {
-        finish_error(err);
-        return;
+    if let Err(err) = client::ensure_daemon(exe, DEFAULT_PIPE_NAME, Duration::from_secs(180)) {
+        return fail(err);
     }
-    if is_cancelled(&cancel) {
-        let _ = app.emit(
-            "search-done",
-            SearchDone {
-                search_id: search_id.clone(),
-                total: 0,
-                cancelled: true,
-                error: None,
-            },
-        );
-        cancels.lock().unwrap().remove(&search_id);
-        return;
+    if is_cancelled(cancel) {
+        return Outcome {
+            cancelled: true,
+            ..Outcome::default()
+        };
     }
 
     let request = Request::Search(SearchQuery {
-        query,
+        query: query.to_string(),
         mode: MatchMode::Name,
         case_sensitive: options.case_sensitive,
-        path: Some(root.clone()),
+        path: Some(root.to_string()),
         drive: Some(drive.to_string()),
         kind: Kind::Any,
         include_hidden: options.include_hidden,
-        max_results,
+        max_results: limit,
     });
 
     let response = match client::send_request(DEFAULT_PIPE_NAME, &request) {
         Ok(response) => response,
-        Err(err) => {
-            finish_error(err);
-            return;
-        }
+        Err(err) => return fail(err),
     };
     if !response.ok {
-        finish_error(response.error.unwrap_or_else(|| "搜尋失敗".into()));
-        return;
+        return fail(response.error.unwrap_or_else(|| "搜尋失敗".into()));
     }
     let Some(result) = response.search else {
-        finish_error("搜尋服務未回傳結果".into());
-        return;
+        return fail("搜尋服務未回傳結果".into());
     };
 
     let root_lower = root.trim_end_matches('\\').to_lowercase();
@@ -432,17 +462,19 @@ fn native_search(
 
     let mut batch: Vec<DirEntryInfo> = Vec::new();
     let mut cancelled = false;
+    let mut emitted = 0usize;
     for entry in entries {
-        if is_cancelled(&cancel) {
+        if is_cancelled(cancel) {
             cancelled = true;
             break;
         }
         batch.push(entry);
+        emitted += 1;
         if batch.len() >= 200 {
             let _ = app.emit(
                 "search-batch",
                 SearchBatch {
-                    search_id: search_id.clone(),
+                    search_id: search_id.to_string(),
                     entries: std::mem::take(&mut batch),
                 },
             );
@@ -452,21 +484,17 @@ fn native_search(
         let _ = app.emit(
             "search-batch",
             SearchBatch {
-                search_id: search_id.clone(),
+                search_id: search_id.to_string(),
                 entries: batch,
             },
         );
     }
-    let _ = app.emit(
-        "search-done",
-        SearchDone {
-            search_id: search_id.clone(),
-            total,
-            cancelled,
-            error: None,
-        },
-    );
-    cancels.lock().unwrap().remove(&search_id);
+    Outcome {
+        total,
+        emitted,
+        cancelled,
+        error: None,
+    }
 }
 
 #[tauri::command]

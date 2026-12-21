@@ -6,6 +6,7 @@
   import type { AppError, PreviewData } from "$lib/types";
   import { formatSize } from "$lib/utils";
   import {
+    directAudioUrl,
     directImageUrl,
     directVideoUrl,
     docLoadGate,
@@ -15,6 +16,7 @@
   } from "$lib/preview/fileBytes";
   import Icon from "../Icon.svelte";
   import DocumentPreview from "../DocumentPreview.svelte";
+  import MediaPreview from "../MediaPreview.svelte";
   import Modal from "../Modal.svelte";
 
   let { path, name }: { path: string; name: string } = $props();
@@ -74,15 +76,19 @@
         });
     };
 
-    // 本機常見影片直接以 asset 協定交由 WebView <video> 串流播放
-    const directVideo = directVideoUrl(target, imageExtFromPath(target));
-    if (directVideo) {
+    // 本機常見影片 / 音樂直接以 asset 協定交由 WebView 串流播放
+    const ext = imageExtFromPath(target);
+    const directVideo = directVideoUrl(target, ext);
+    const directAudio = directVideo ? null : directAudioUrl(target, ext);
+    if (directVideo || directAudio) {
+      const mediaKind = directVideo ? "video" : "audio";
+      const mediaUrl = (directVideo || directAudio) as string;
       void api
         .getFileInfo(target)
         .catch(() => null)
         .then((info) => {
           if (seq !== loadSeq || controller.signal.aborted) return;
-          data = { kind: "video", dataUrl: directVideo, size: info?.size ?? 0, truncated: false };
+          data = { kind: mediaKind, dataUrl: mediaUrl, size: info?.size ?? 0, truncated: false };
           dataPath = target;
           loading = false;
         });
@@ -145,13 +151,14 @@
       <img src={currentData.dataUrl} alt={name} />
     </div>
     <p class="hint">{$t("dialog.propSize")}：{formatSize(currentData.size)}</p>
-  {:else if currentData?.kind === "video"}
-    <div class="video-wrap">
-      {#key path}
-        <!-- svelte-ignore a11y_media_has_caption -->
-        <video src={currentData.dataUrl} controls autoplay preload="metadata"></video>
-      {/key}
-    </div>
+  {:else if (currentData?.kind === "video" || currentData?.kind === "audio") && currentData.dataUrl}
+    <MediaPreview
+      kind={currentData.kind}
+      src={currentData.dataUrl}
+      {name}
+      {path}
+      defaultAutoplay
+    />
     <p class="hint">{$t("dialog.propSize")}：{formatSize(currentData.size)}</p>
   {:else if currentData?.kind === "text"}
     <pre class="text-preview">{currentData.content}</pre>
@@ -214,24 +221,6 @@
     max-height: 58vh;
     object-fit: contain;
     border-radius: 4px;
-  }
-
-  .video-wrap {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    background: #000;
-    border: 1px solid var(--border);
-    border-radius: var(--radius);
-    overflow: hidden;
-    max-height: 62vh;
-  }
-
-  .video-wrap video {
-    width: 100%;
-    max-height: 60vh;
-    object-fit: contain;
-    display: block;
   }
 
   .text-preview {

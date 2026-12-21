@@ -2,7 +2,7 @@
   import { onDestroy } from "svelte";
   import { t } from "svelte-i18n";
   import { translateError } from "$lib/i18n";
-  import { app, modKeyLabel, titleForTab } from "$lib/state/app.svelte";
+  import { app, modKeyLabel, searchRootLabel, titleForTab } from "$lib/state/app.svelte";
   import type { Pane } from "$lib/types";
   import {
     COMPUTER_PATH,
@@ -449,7 +449,7 @@
         <Icon name="search" size={14} />
         <span class="banner-text">
           {$t("toolbar.searchBanner", {
-            values: { root: basename(tab.search.root), query: tab.search.query },
+            values: { root: searchRootLabel(tab.search.root), query: tab.search.query },
           })}
           {#if tab.search.running}
             · {$t("toolbar.searching")}

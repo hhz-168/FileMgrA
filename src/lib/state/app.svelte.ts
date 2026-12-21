@@ -1054,7 +1054,7 @@ class AppState {
     }
     let result = sortEntries(entries, tab.sortKey, tab.sortDir, this.locale);
     // 「電腦」檢視依磁碟機代號排序（C、D…），避免受磁碟區名稱語系影響
-    if (isComputerPath(tab.path) && tab.sortKey === "name") {
+    if (isDriveList(tab) && tab.sortKey === "name") {
       const factor = tab.sortDir === "asc" ? 1 : -1;
       result = [...result].sort((a, b) => a.path.localeCompare(b.path) * factor);
     }
@@ -1489,7 +1489,7 @@ class AppState {
 
   async deleteEntries(tab: PaneTab, paths: string[], permanent: boolean) {
     if (paths.length === 0) return;
-    if (isComputerPath(tab.path)) return;
+    if (isDriveList(tab)) return;
     if (this.blockIfOffline(tab.path)) return;
     for (const p of paths) {
       if (this.blockIfOffline(p)) return;
@@ -1667,7 +1667,7 @@ class AppState {
   }
 
   startRename(tab: PaneTab, entry: DirEntryInfo) {
-    if (isComputerPath(tab.path) || windowsDriveLetter(entry.path) !== null) return;
+    if (isDriveList(tab) || windowsDriveLetter(entry.path) !== null) return;
     if (!tab.selection.includes(entry.path)) {
       tab.selection = [entry.path];
       tab.focusPath = entry.path;
@@ -1686,7 +1686,7 @@ class AppState {
       this.renaming = null;
       return true;
     }
-    if (isComputerPath(tab.path) || windowsDriveLetter(entry.path) !== null) {
+    if (isDriveList(tab) || windowsDriveLetter(entry.path) !== null) {
       this.renaming = null;
       return false;
     }
@@ -2181,7 +2181,6 @@ class AppState {
 
   // ---------- 搜尋 ----------
   async startSearch(tab: PaneTab, query: string) {
-    if (isComputerPath(tab.path)) return;
     const q = query.trim();
     if (tab.search?.running) {
       await api.cancelSearch(tab.search.id).catch(() => {});
@@ -2899,7 +2898,7 @@ class AppState {
     const mod = modKeyLabel();
 
     // 「電腦」檢視中的磁碟：只提供開啟、在檔案總管中顯示與屬性，不提供改名／刪除等操作
-    if (isComputerPath(tab.path)) {
+    if (isDriveList(tab)) {
       const items: MenuItem[] = [
         {
           label: t("context.open"),
@@ -3521,8 +3520,18 @@ export const THEME_IDS: ThemeId[] = [
 
 export const app = new AppState();
 
+/// 「電腦」檢視且非搜尋結果，列表內容為磁碟機
+function isDriveList(tab: PaneTab): boolean {
+  return isComputerPath(tab.path) && !tab.search;
+}
+
+export function searchRootLabel(root: string): string {
+  if (isComputerPath(root)) return t("sidebar.computer");
+  return basename(root) || root;
+}
+
 export function titleForTab(tab: PaneTab): string {
-  if (tab.search) return `${t("toolbar.searchBanner", { root: basename(tab.search.root), query: tab.search.query })}`;
+  if (tab.search) return `${t("toolbar.searchBanner", { root: searchRootLabel(tab.search.root), query: tab.search.query })}`;
   if (isComputerPath(tab.path)) return t("sidebar.computer");
   const driveName = app.driveLabelForRootPath(tab.path);
   if (driveName) return driveName;

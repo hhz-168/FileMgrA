@@ -344,6 +344,8 @@
     "settingsUpdateAvailable": "New version available: {version}",
     "settingsOpenReleases": "Open Releases",
     "settingsCheckFailed": "Unable to check (offline or private repo)",
+    "previewAutoplay": "Autoplay",
+    "previewLoop": "Loop",
     "settingsSaveLocation": "Settings are stored in the app config directory",
     "confirmDefault": "OK",
     "launcherPickApp": "Choose .app bundle…",

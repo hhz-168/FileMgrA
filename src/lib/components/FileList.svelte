@@ -47,7 +47,8 @@
   let lastScrollKey = "";
 
   const isGrid = $derived(app.viewMode === "grid");
-  const isComputer = $derived(isComputerPath(tab.path));
+  // 在「電腦」下搜尋時，列表內容是一般檔案而非磁碟
+  const isComputer = $derived(isComputerPath(tab.path) && !tab.search);
   const entries = $derived.by(() => app.getDisplayEntries(tab));
   const selectedSet = $derived(new Set(tab.selection));
   const effectiveDropDir = $derived(app.dragHoverDir ?? app.externalDropDir);
@@ -579,7 +580,7 @@
   role="listbox"
   aria-label={$t("list.ariaLabel")}
   tabindex="0"
-  data-drop-dir={isComputer ? undefined : tab.path}
+  data-drop-dir={isComputerPath(tab.path) ? undefined : tab.path}
   onmousedown={handleListMousedown}
   onkeydown={handleKeydown}
   onclick={handleBlankClick}
