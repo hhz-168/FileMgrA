@@ -62,10 +62,25 @@ export function chunkSizeFor(path: string): number {
 /// WebView 可原生解碼的圖片格式
 const DIRECT_IMAGE_EXTS = new Set(["png", "jpg", "jpeg", "gif", "webp", "bmp", "avif"]);
 
+/// WebView 可原生播放的影片格式
+const DIRECT_VIDEO_EXTS = new Set(["mp4", "webm", "mov", "m4v", "ogv", "ogg", "mkv"]);
+
 /// 本機常見圖片直接走 asset 協定讓 WebView 解碼，省去 IPC 傳輸與後端重新編碼時間
 export function directImageUrl(path: string, ext: string | null | undefined): string | null {
   const lower = (ext ?? "").toLowerCase();
   if (!DIRECT_IMAGE_EXTS.has(lower)) return null;
+  if (isNetworkPath(path) || /^[a-z][a-z0-9+.-]*:\/\//i.test(path)) return null;
+  try {
+    return convertFileSrc(path);
+  } catch {
+    return null;
+  }
+}
+
+/// 本機常見影片直接走 asset 協定交由 WebView <video> 串流播放
+export function directVideoUrl(path: string, ext: string | null | undefined): string | null {
+  const lower = (ext ?? "").toLowerCase();
+  if (!DIRECT_VIDEO_EXTS.has(lower)) return null;
   if (isNetworkPath(path) || /^[a-z][a-z0-9+.-]*:\/\//i.test(path)) return null;
   try {
     return convertFileSrc(path);

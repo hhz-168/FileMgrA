@@ -8,6 +8,7 @@
   import { formatSize, isPreviewableEntry } from "$lib/utils";
   import {
     directImageUrl,
+    directVideoUrl,
     docKindForExt,
     docLoadGate,
     isDocKind,
@@ -200,6 +201,22 @@
           spinnerVisible = false;
         });
     };
+
+    // 本機常見影片直接以 asset 協定交由 WebView <video> 串流播放
+    const directVideo =
+      entry && entry.path === path ? directVideoUrl(path, entry.extension) : null;
+    if (directVideo && entry) {
+      applyResult({
+        kind: "video",
+        dataUrl: directVideo,
+        size: entry.size,
+        truncated: false,
+      });
+      return () => {
+        controller.abort();
+        clearTimeout(spinnerTimer);
+      };
+    }
 
     // 本機常見圖片讓 WebView 直接以 asset 協定載入原檔，不需等後端縮圖與 IPC
     const direct = entry && entry.path === path ? directImageUrl(path, entry.extension) : null;
@@ -395,6 +412,13 @@
         <div class="preview-image-wrap">
           <img src={shownData.dataUrl} alt={previewName} draggable="false" />
         </div>
+      {:else if currentData?.kind === "video"}
+        <div class="preview-video-wrap">
+          {#key previewPath}
+            <!-- svelte-ignore a11y_media_has_caption -->
+            <video src={currentData.dataUrl} controls preload="metadata"></video>
+          {/key}
+        </div>
       {:else if shownData?.kind === "text"}
         <pre class="preview-text">{shownData.content}</pre>
       {:else if currentData && isDocKind(currentData.kind)}
@@ -586,6 +610,25 @@
 
   .preview-image-wrap img {
     max-width: 100%;
+    max-height: 100%;
+    object-fit: contain;
+    display: block;
+  }
+
+  .preview-video-wrap {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: #000;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    overflow: hidden;
+  }
+
+  .preview-video-wrap video {
+    width: 100%;
     max-height: 100%;
     object-fit: contain;
     display: block;

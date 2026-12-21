@@ -223,6 +223,8 @@ export const PREVIEW_TEXT_EXTS = [
 
 export const PREVIEW_DOC_EXTS = ["pdf", "docx", "xlsx", "xls", "xlsm", "ods", "pptx"];
 
+export const PREVIEW_VIDEO_EXTS = ["mp4", "webm", "mov", "m4v", "ogv", "ogg", "mkv"];
+
 export function isPreviewableEntry(
   entry: Pick<DirEntryInfo, "isDir" | "extension"> | null | undefined
 ): boolean {
@@ -231,6 +233,7 @@ export function isPreviewableEntry(
   if (!ext) return false;
   return (
     PREVIEW_IMAGE_EXTS.includes(ext) ||
+    PREVIEW_VIDEO_EXTS.includes(ext) ||
     PREVIEW_TEXT_EXTS.includes(ext) ||
     PREVIEW_DOC_EXTS.includes(ext)
   );

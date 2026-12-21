@@ -7,6 +7,7 @@
   import { formatSize } from "$lib/utils";
   import {
     directImageUrl,
+    directVideoUrl,
     docLoadGate,
     imageExtFromPath,
     isDocKind,
@@ -73,6 +74,21 @@
         });
     };
 
+    // 本機常見影片直接以 asset 協定交由 WebView <video> 串流播放
+    const directVideo = directVideoUrl(target, imageExtFromPath(target));
+    if (directVideo) {
+      void api
+        .getFileInfo(target)
+        .catch(() => null)
+        .then((info) => {
+          if (seq !== loadSeq || controller.signal.aborted) return;
+          data = { kind: "video", dataUrl: directVideo, size: info?.size ?? 0, truncated: false };
+          dataPath = target;
+          loading = false;
+        });
+      return () => controller.abort();
+    }
+
     // 本機常見圖片直接以 asset 協定載入原檔並先完成解碼，避免經過後端縮圖與 IPC 延遲
     const direct = directImageUrl(target, imageExtFromPath(target));
     if (direct) {
@@ -127,6 +143,14 @@
   {:else if currentData?.kind === "image"}
     <div class="image-wrap">
       <img src={currentData.dataUrl} alt={name} />
+    </div>
+    <p class="hint">{$t("dialog.propSize")}：{formatSize(currentData.size)}</p>
+  {:else if currentData?.kind === "video"}
+    <div class="video-wrap">
+      {#key path}
+        <!-- svelte-ignore a11y_media_has_caption -->
+        <video src={currentData.dataUrl} controls autoplay preload="metadata"></video>
+      {/key}
     </div>
     <p class="hint">{$t("dialog.propSize")}：{formatSize(currentData.size)}</p>
   {:else if currentData?.kind === "text"}
@@ -190,6 +214,24 @@
     max-height: 58vh;
     object-fit: contain;
     border-radius: 4px;
+  }
+
+  .video-wrap {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: #000;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    overflow: hidden;
+    max-height: 62vh;
+  }
+
+  .video-wrap video {
+    width: 100%;
+    max-height: 60vh;
+    object-fit: contain;
+    display: block;
   }
 
   .text-preview {
