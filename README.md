@@ -8,7 +8,7 @@
 
 A cross-platform file manager (Windows / macOS / Linux) built with **Tauri 2 + Rust + Svelte 5 + TypeScript**, featuring a clean, modern interface and a Q-Dir–style multi-pane workflow.
 
-![FileMgrA screenshot](docs/screenshot.png)
+![FileMgrA](docs/mockup.png)
 
 ## Features
 
