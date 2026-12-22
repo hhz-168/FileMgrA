@@ -10,6 +10,13 @@ A cross-platform file manager (Windows / macOS / Linux) built with **Tauri 2 + R
 
 ![FileMgrA](docs/mockup.png)
 
+## Screenshots
+
+| | |
+|---|---|
+| ![Multi-pane browsing](docs/filemgra-feature-1.png) | ![Quick preview](docs/filemgra-feature-2.png) |
+| ![Advanced search](docs/filemgra-feature-3.png) | ![Workspace snapshots](docs/filemgra-feature-4.png) |
+
 ## Features
 
 - **Multiple panes and tabs**: single / two columns (vertical or horizontal) / three columns / four columns / 2×2 grid layouts. Each pane can hold multiple tabs, and the layout and paths are remembered.

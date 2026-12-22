@@ -10,6 +10,13 @@
 
 ![FileMgrA](docs/mockup.png)
 
+## 畫面截圖
+
+| | |
+|---|---|
+| ![Multi-pane browsing](docs/filemgra-feature-1.png) | ![Quick preview](docs/filemgra-feature-2.png) |
+| ![Advanced search](docs/filemgra-feature-3.png) | ![Workspace snapshots](docs/filemgra-feature-4.png) |
+
 ## 功能特色
 
 - **多窗格與分頁**：支援 1 / 雙欄垂直 / 雙欄水平 / 三欄 / 四欄垂直 / 四宮格版面，每個窗格可獨立開啟多個分頁，版面與路徑自動記住。
