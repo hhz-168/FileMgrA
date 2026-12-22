@@ -2,21 +2,22 @@ use crate::error::AppResult;
 use tauri::WebviewWindow;
 
 /// 呼叫 Windows Shell 對指定檔案／目錄的原生右鍵選單（與檔案總管相同）。
+/// 多選時傳入全部路徑，選單指令（開啟、傳送到、內容等）會作用在所有選取項目上。
 /// 同步命令在 Tauri 主執行緒執行，正好符合 TrackPopupMenu 的需求。
 #[tauri::command]
 pub fn show_windows_shell_menu(
     window: WebviewWindow,
-    path: String,
+    paths: Vec<String>,
     x: f64,
     y: f64,
 ) -> AppResult<()> {
     #[cfg(windows)]
     {
-        windows_impl::show_menu(&window, &path, x, y)
+        windows_impl::show_menu(&window, &paths, x, y)
     }
     #[cfg(not(windows))]
     {
-        let _ = (window, path, x, y);
+        let _ = (window, paths, x, y);
         Err(crate::error::AppError::new(
             "UNSUPPORTED",
             "Windows shell menu is only available on Windows",
@@ -29,6 +30,7 @@ mod windows_impl {
     use crate::error::{AppError, AppResult};
     use std::ffi::c_void;
     use std::mem::size_of;
+    use std::path::Path;
     use tauri::WebviewWindow;
     use windows::Win32::Foundation::{HWND, POINT};
     use windows::Win32::Graphics::Gdi::ClientToScreen;
@@ -37,7 +39,8 @@ mod windows_impl {
     };
     use windows::Win32::UI::Shell::Common::ITEMIDLIST;
     use windows::Win32::UI::Shell::{
-        CMINVOKECOMMANDINFOEX, IContextMenu, IShellFolder, SHBindToParent, SHParseDisplayName,
+        BHID_SFUIObject, CMINVOKECOMMANDINFOEX, IContextMenu, IShellFolder, SHBindToParent,
+        SHCreateShellItemArrayFromIDLists, SHParseDisplayName,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         CreatePopupMenu, DestroyMenu, HMENU, PostMessageW, SW_SHOWNORMAL, SetForegroundWindow,
@@ -49,7 +52,10 @@ mod windows_impl {
         s.encode_utf16().chain(std::iter::once(0)).collect()
     }
 
-    pub fn show_menu(window: &WebviewWindow, path: &str, x: f64, y: f64) -> AppResult<()> {
+    pub fn show_menu(window: &WebviewWindow, paths: &[String], x: f64, y: f64) -> AppResult<()> {
+        if paths.is_empty() {
+            return Err(AppError::new("SHELL_MENU_FAILED", "no path given"));
+        }
         let hwnd = window
             .hwnd()
             .map_err(|err| AppError::new("SHELL_MENU_FAILED", err.to_string()))?;
@@ -58,7 +64,7 @@ mod windows_impl {
         unsafe {
             // Shell 選單要求 STA；若執行緒已初始化為其他模式，忽略錯誤沿用現狀。
             let com_initialized = CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok();
-            let result = show_menu_inner(hwnd, path, x, y);
+            let result = show_menu_inner(hwnd, paths, x, y);
             if com_initialized {
                 CoUninitialize();
             }
@@ -66,35 +72,80 @@ mod windows_impl {
         }
     }
 
-    unsafe fn show_menu_inner(hwnd: HWND, path: &str, x: f64, y: f64) -> AppResult<()> {
+    /// 全部路徑是否在同一個父目錄下（一般窗格內多選都是；搜尋結果可能跨目錄）。
+    fn same_parent(paths: &[String]) -> bool {
+        if paths.len() <= 1 {
+            return true;
+        }
+        let parent = |p: &str| {
+            Path::new(p)
+                .parent()
+                .map(|parent| parent.to_string_lossy().to_lowercase())
+        };
+        let first = parent(&paths[0]);
+        first.is_some() && paths[1..].iter().all(|p| parent(p) == first)
+    }
+
+    /// 取得涵蓋全部 pidl 的 IContextMenu。
+    /// 同父目錄走 IShellFolder::GetUIObjectOf 一次傳入全部 child pidl（與檔案總管相同）；
+    /// 跨目錄（搜尋結果多選）改用 IShellItemArray 的 BHID_SFUIObject。
+    unsafe fn context_menu_for(
+        hwnd: HWND,
+        paths: &[String],
+        pidls: &[*mut ITEMIDLIST],
+    ) -> AppResult<IContextMenu> {
         unsafe {
-            let wide_path = wide(path);
-            let mut pidl: *mut ITEMIDLIST = std::ptr::null_mut();
-            SHParseDisplayName(
-                PCWSTR(wide_path.as_ptr()),
-                None,
-                &mut pidl,
-                Default::default(),
-                None,
-            )
-            .map_err(|err| AppError::new("SHELL_MENU_FAILED", err.message()))?;
-            if pidl.is_null() {
-                return Err(AppError::new("SHELL_MENU_FAILED", "invalid path"));
-            }
-
-            let mut child_pidl: *mut ITEMIDLIST = std::ptr::null_mut();
-            let folder: IShellFolder = match SHBindToParent(pidl, Some(&mut child_pidl)) {
-                Ok(folder) => folder,
-                Err(err) => {
-                    CoTaskMemFree(Some(pidl as *const c_void));
-                    return Err(AppError::new("SHELL_MENU_FAILED", err.message()));
+            if same_parent(paths) {
+                let mut folder: Option<IShellFolder> = None;
+                let mut child_pidls: Vec<*const ITEMIDLIST> = Vec::with_capacity(pidls.len());
+                for pidl in pidls {
+                    let mut child_pidl: *mut ITEMIDLIST = std::ptr::null_mut();
+                    let parent_folder: IShellFolder =
+                        SHBindToParent(*pidl, Some(&mut child_pidl))
+                            .map_err(|err| AppError::new("SHELL_MENU_FAILED", err.message()))?;
+                    if folder.is_none() {
+                        folder = Some(parent_folder);
+                    }
+                    child_pidls.push(child_pidl as *const ITEMIDLIST);
                 }
-            };
-
-            let build_result = (|| -> AppResult<()> {
-                let context_menu: IContextMenu = folder
-                    .GetUIObjectOf(hwnd, &[child_pidl as *const ITEMIDLIST], None)
+                let folder = folder.expect("pidls is not empty");
+                folder
+                    .GetUIObjectOf(hwnd, &child_pidls, None)
+                    .map_err(|err| AppError::new("SHELL_MENU_FAILED", err.message()))
+            } else {
+                let pidl_refs: Vec<*const ITEMIDLIST> =
+                    pidls.iter().map(|pidl| *pidl as *const ITEMIDLIST).collect();
+                let item_array = SHCreateShellItemArrayFromIDLists(&pidl_refs)
                     .map_err(|err| AppError::new("SHELL_MENU_FAILED", err.message()))?;
+                item_array
+                    .BindToHandler(None, &BHID_SFUIObject)
+                    .map_err(|err| AppError::new("SHELL_MENU_FAILED", err.message()))
+            }
+        }
+    }
+
+    unsafe fn show_menu_inner(hwnd: HWND, paths: &[String], x: f64, y: f64) -> AppResult<()> {
+        unsafe {
+            let mut pidls: Vec<*mut ITEMIDLIST> = Vec::with_capacity(paths.len());
+            let build_result = (|| -> AppResult<()> {
+                for path in paths {
+                    let wide_path = wide(path);
+                    let mut pidl: *mut ITEMIDLIST = std::ptr::null_mut();
+                    SHParseDisplayName(
+                        PCWSTR(wide_path.as_ptr()),
+                        None,
+                        &mut pidl,
+                        Default::default(),
+                        None,
+                    )
+                    .map_err(|err| AppError::new("SHELL_MENU_FAILED", err.message()))?;
+                    if pidl.is_null() {
+                        return Err(AppError::new("SHELL_MENU_FAILED", "invalid path"));
+                    }
+                    pidls.push(pidl);
+                }
+
+                let context_menu = context_menu_for(hwnd, paths, &pidls)?;
 
                 let menu: HMENU = CreatePopupMenu()
                     .map_err(|err| AppError::new("SHELL_MENU_FAILED", err.message()))?;
@@ -161,9 +212,11 @@ mod windows_impl {
                 Ok(())
             })();
 
-            // child_pidl 是 SHBindToParent 回傳、指向 pidl 內部的指標，不是獨立配置的記憶體，
+            // child pidl 是 SHBindToParent 回傳、指向各 pidl 內部的指標，不是獨立配置的記憶體，
             // 不可單獨釋放（否則會造成堆積損毀）；只釋放 SHParseDisplayName 配置的 pidl。
-            CoTaskMemFree(Some(pidl as *const c_void));
+            for pidl in pidls {
+                CoTaskMemFree(Some(pidl as *const c_void));
+            }
             build_result
         }
     }

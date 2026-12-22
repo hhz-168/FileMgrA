@@ -2961,6 +2961,9 @@ class AppState {
     if (isWindows()) {
       const clickX = event.clientX;
       const clickY = event.clientY;
+      // 多選時把全部選取路徑一起送給 Windows 原生選單（選幾個就送幾個）
+      const shellPaths =
+        targets.length > 0 ? targets.map((target) => target.path) : [entry.path];
       items.push({
         label: t("context.windowsShellMenu"),
         icon: "settings",
@@ -2968,7 +2971,7 @@ class AppState {
           // 等自訂選單關閉後再叫出 Windows 原生選單
           window.setTimeout(() => {
             void api
-              .showWindowsShellMenu(primary.path, clickX, clickY)
+              .showWindowsShellMenu(shellPaths, clickX, clickY)
               .catch((err) => this.errorToast(err));
           }, 30);
         },
@@ -3162,7 +3165,7 @@ class AppState {
                 const clickY = event.clientY;
                 window.setTimeout(() => {
                   void api
-                    .showWindowsShellMenu(tab.path, clickX, clickY)
+                    .showWindowsShellMenu([tab.path], clickX, clickY)
                     .catch((err) => this.errorToast(err));
                 }, 30);
               },
