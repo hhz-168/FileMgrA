@@ -2,6 +2,10 @@
 
 # FileMgrA
 
+<p>
+  <a href="https://github.com/hhz-168/FileMgrA/releases/latest"><img alt="桌面版下載（Windows、macOS、Linux）" height="48" src="https://img.shields.io/badge/Desktop-Windows%20%7C%20macOS%20%7C%20Linux-blue?style=for-the-badge"></a>
+</p>
+
 以 **Tauri 2 + Rust + Svelte 5 + TypeScript** 開發的跨平台檔案總管（Windows / macOS / Linux），提供簡約美觀的現代介面與類似 Q-Dir 的多窗格工作流。
 
 ![FileMgrA 介面截圖](docs/screenshot.png)
