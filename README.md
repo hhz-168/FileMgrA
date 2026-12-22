@@ -89,3 +89,12 @@ Free code signing provided by [SignPath.io](https://signpath.io/), certificate b
 ## License
 
 This project is licensed under the [MIT License](LICENSE).
+
+## Code signing policy
+
+Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org).
+
+- Committers and reviewers: [hhz-168](https://github.com/hhz-168)
+- Approvers: [hhz-168](https://github.com/hhz-168)
+- Only Windows artifacts built by GitHub Actions from tagged releases of this public repository are submitted for signing; locally built binaries are never signed.
+- Privacy: This program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it. FileMgrA only connects to network file services (such as SFTP/FTP servers) that the user configures.
