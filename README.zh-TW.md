@@ -8,7 +8,7 @@
 
 以 **Tauri 2 + Rust + Svelte 5 + TypeScript** 開發的跨平台檔案總管（Windows / macOS / Linux），提供簡約美觀的現代介面與類似 Q-Dir 的多窗格工作流。
 
-![FileMgrA 介面截圖](docs/screenshot.png)
+![FileMgrA](docs/mockup.png)
 
 ## 功能特色
 
