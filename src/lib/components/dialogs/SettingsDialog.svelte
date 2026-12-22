@@ -194,7 +194,7 @@
   }
 </script>
 
-<Modal title={$t("dialog.settingsTitle")} onClose={() => app.closeDialog()} width="500px">
+<Modal title={$t("dialog.settingsTitle")} onClose={() => app.closeDialog()} width="500px" blur={false}>
   <section class="section">
     <h3>{$t("dialog.settingsTheme")}</h3>
     <div class="theme-grid" role="radiogroup" aria-label={$t("dialog.settingsTheme")}>

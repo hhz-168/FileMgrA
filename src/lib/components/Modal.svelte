@@ -9,12 +9,15 @@
     children,
     width = "480px",
     resizable = false,
+    blur = true,
   }: {
     title: string;
     onClose?: () => void;
     children: import("svelte").Snippet;
     width?: string;
     resizable?: boolean;
+    /** 背景是否模糊；預設模糊，設定對話框傳 false 保持背景清晰 */
+    blur?: boolean;
   } = $props();
 
   function handleKeydown(event: KeyboardEvent) {
@@ -126,6 +129,7 @@
 
 <div
   class="backdrop"
+  class:no-blur={!blur}
   role="presentation"
   onclick={(event) => {
     if (event.target === event.currentTarget) onClose?.();
@@ -180,6 +184,10 @@
     background: rgba(10, 15, 25, 0.42);
     backdrop-filter: blur(3px);
     animation: fade-in 140ms ease;
+  }
+
+  .backdrop.no-blur {
+    backdrop-filter: none;
   }
 
   .modal {
