@@ -51,6 +51,9 @@ import type {
   UndoAction,
   ViewMode,
   Operation,
+  SnapshotPane,
+  SnapshotTab,
+  WorkspaceSnapshot,
 } from "$lib/types";
 import {
   COMPUTER_PATH,
@@ -213,6 +216,169 @@ export const ALL_LAYOUTS: LayoutPreset[] = ["1", "2v", "2h", "3v", "4v", "4grid"
 const MAX_RESTORED_TABS_PER_PANE = 24;
 /// 每個分頁最多還原的瀏覽歷史長度
 const MAX_RESTORED_TAB_HISTORY = 200;
+/// 快照數量上限，避免設定檔無限膨脹
+const MAX_SNAPSHOTS = 500;
+export const MAX_SNAPSHOT_NAME_LENGTH = 80;
+
+/// 驗證並正規化設定檔／快照裡的單一分頁；格式不符回傳 null
+function normalizeSnapshotTab(raw: unknown): SnapshotTab | null {
+  const rawPath =
+    typeof raw === "string"
+      ? raw
+      : raw &&
+          typeof raw === "object" &&
+          typeof (raw as { path?: unknown }).path === "string"
+        ? (raw as { path: string }).path
+        : "";
+  if (!rawPath.trim()) return null;
+  const data =
+    raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+  const searchQuery =
+    typeof data.searchQuery === "string" && data.searchQuery.trim()
+      ? data.searchQuery
+      : null;
+  const sortKey: SortKey =
+    data.sortKey === "size" ||
+    data.sortKey === "modified" ||
+    data.sortKey === "type" ||
+    (data.sortKey === "dir" && searchQuery)
+      ? data.sortKey
+      : "name";
+  const sortDir: SortDir = data.sortDir === "desc" ? "desc" : "asc";
+  let history: string[] = [];
+  let historyIndex = -1;
+  if (Array.isArray(data.history)) {
+    const rawHistory = (data.history as unknown[]).filter(
+      (item): item is string => typeof item === "string" && item.trim().length > 0
+    );
+    const offset = Math.max(0, rawHistory.length - MAX_RESTORED_TAB_HISTORY);
+    const fullHistory = rawHistory.slice(offset);
+    const rawIndex =
+      typeof data.historyIndex === "number" && Number.isFinite(data.historyIndex)
+        ? Math.trunc(data.historyIndex) - offset
+        : -1;
+    if (
+      fullHistory.length > 0 &&
+      rawIndex >= 0 &&
+      rawIndex < fullHistory.length &&
+      fullHistory[rawIndex] === rawPath
+    ) {
+      history = fullHistory;
+      historyIndex = rawIndex;
+    }
+  }
+  return {
+    path: rawPath,
+    sortKey,
+    sortDir,
+    history,
+    historyIndex,
+    filter: typeof data.filter === "string" ? data.filter : (searchQuery ?? ""),
+    searchQuery,
+  };
+}
+
+/// 驗證並正規化快照的四個窗格（不足補空窗格，超過截斷）
+function normalizeSnapshotPanes(raw: unknown): SnapshotPane[] {
+  const rawPanes = Array.isArray(raw) ? raw.slice(0, 4) : [];
+  const panes: SnapshotPane[] = rawPanes.map((rawPane) => {
+    const rawTabs =
+      rawPane &&
+      typeof rawPane === "object" &&
+      Array.isArray((rawPane as { tabs?: unknown }).tabs)
+        ? (rawPane as { tabs: unknown[] }).tabs
+        : [];
+    const tabs = rawTabs
+      .map((rawTab) => normalizeSnapshotTab(rawTab))
+      .filter((tab): tab is SnapshotTab => tab !== null)
+      .slice(0, MAX_RESTORED_TABS_PER_PANE);
+    const rawActive =
+      rawPane &&
+      typeof rawPane === "object" &&
+      typeof (rawPane as { activeIndex?: unknown }).activeIndex === "number" &&
+      Number.isFinite((rawPane as { activeIndex: number }).activeIndex)
+        ? Math.trunc((rawPane as { activeIndex: number }).activeIndex)
+        : 0;
+    return {
+      activeIndex: tabs.length === 0 ? 0 : Math.max(0, Math.min(tabs.length - 1, rawActive)),
+      tabs,
+    };
+  });
+  while (panes.length < 4) panes.push({ activeIndex: 0, tabs: [] });
+  return panes;
+}
+
+function cloneLayoutSizing(
+  source: Record<string, LayoutSizing>
+): Record<string, LayoutSizing> {
+  const out: Record<string, LayoutSizing> = {};
+  for (const [key, value] of Object.entries(source)) {
+    out[key] = { cols: [...value.cols], rows: [...value.rows] };
+  }
+  return out;
+}
+
+/// 驗證並正規化設定檔裡的單一快照；格式不符回傳 null
+function normalizeSnapshot(raw: unknown): WorkspaceSnapshot | null {
+  if (!raw || typeof raw !== "object") return null;
+  const data = raw as Record<string, unknown>;
+  const id = typeof data.id === "string" ? data.id.trim() : "";
+  const name =
+    typeof data.name === "string"
+      ? data.name.trim().slice(0, MAX_SNAPSHOT_NAME_LENGTH)
+      : "";
+  if (!id || !name) return null;
+  const panes = normalizeSnapshotPanes(data.panes);
+  if (!panes.some((pane) => pane.tabs.length > 0)) return null;
+  const timestamp = (value: unknown): number =>
+    typeof value === "number" && Number.isFinite(value) && value > 0
+      ? value
+      : Date.now();
+  const rawSizes =
+    data.layoutSizing && typeof data.layoutSizing === "object"
+      ? (data.layoutSizing as Record<string, unknown>)
+      : {};
+  const layoutSizing: Record<string, LayoutSizing> = {};
+  for (const layout of ALL_LAYOUTS) {
+    layoutSizing[layout] = normalizeSizing(rawSizes[layout], layout);
+  }
+  return {
+    id,
+    name,
+    createdAt: timestamp(data.createdAt),
+    updatedAt: timestamp(data.updatedAt),
+    layout: ALL_LAYOUTS.includes(data.layout as LayoutPreset)
+      ? (data.layout as LayoutPreset)
+      : "1",
+    activePane:
+      typeof data.activePane === "number" && Number.isFinite(data.activePane)
+        ? Math.max(0, Math.trunc(data.activePane))
+        : 0,
+    viewMode: data.viewMode === "grid" ? "grid" : "list",
+    showHidden: data.showHidden === true,
+    sidebarOpen: data.sidebarOpen !== false,
+    sidebarWidth:
+      typeof data.sidebarWidth === "number" && Number.isFinite(data.sidebarWidth)
+        ? Math.max(160, Math.min(520, Math.round(data.sidebarWidth)))
+        : 228,
+    layoutSizing,
+    panes,
+  };
+}
+
+function normalizeSnapshots(raw: unknown): WorkspaceSnapshot[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const out: WorkspaceSnapshot[] = [];
+  for (const item of raw) {
+    const snapshot = normalizeSnapshot(item);
+    if (!snapshot || seen.has(snapshot.id)) continue;
+    seen.add(snapshot.id);
+    out.push(snapshot);
+    if (out.length >= MAX_SNAPSHOTS) break;
+  }
+  return out;
+}
 
 /// 一般目錄檢視可勾選的欄位（"dir" 為進階搜尋限定，不在此清單）
 export const ALL_COLUMNS: ColumnKey[] = ["name", "size", "modified", "type"];
@@ -343,6 +509,7 @@ class AppState {
   systemDirs = $state<SystemDirs | null>(null);
   drives = $state<DriveInfo[]>([]);
   launchers = $state<Launcher[]>([]);
+  snapshots = $state<WorkspaceSnapshot[]>([]);
   networkLocations = $state<NetworkLocation[]>([]);
   mountedNetworks = $state<Record<string, string>>({});
   networkStatus = $state<Record<string, NetworkStatus>>({});
@@ -498,73 +665,8 @@ class AppState {
     }
     if (!home) home = "/";
 
-    const savedPanes = Array.isArray(saved.panes) ? (saved.panes as unknown[]) : [];
-    this.panes = Array.from({ length: 4 }, (_, index) => {
-      const tabs: PaneTab[] = [];
-      const rawPane = savedPanes[index];
-      const rawTabs =
-        rawPane && typeof rawPane === "object" && Array.isArray((rawPane as { tabs?: unknown }).tabs)
-          ? ((rawPane as { tabs: unknown[] }).tabs)
-          : [];
-      for (const rawTab of rawTabs) {
-        const rawPath =
-          typeof rawTab === "string"
-            ? rawTab
-            : rawTab &&
-                typeof rawTab === "object" &&
-                typeof (rawTab as { path?: unknown }).path === "string"
-              ? (rawTab as { path: string }).path
-              : "";
-        if (!rawPath.trim()) continue;
-        const tab = this.createTab(rawPath);
-        if (rawTab && typeof rawTab === "object") {
-          const data = rawTab as Record<string, unknown>;
-          if (
-            data.sortKey === "name" ||
-            data.sortKey === "size" ||
-            data.sortKey === "modified" ||
-            data.sortKey === "type"
-          ) {
-            tab.sortKey = data.sortKey;
-          }
-          if (data.sortDir === "asc" || data.sortDir === "desc") tab.sortDir = data.sortDir;
-          if (Array.isArray(data.history)) {
-            const rawHistory = (data.history as unknown[]).filter(
-              (item): item is string => typeof item === "string" && item.trim().length > 0
-            );
-            const offset = Math.max(0, rawHistory.length - MAX_RESTORED_TAB_HISTORY);
-            const fullHistory = rawHistory.slice(offset);
-            const rawIndex =
-              typeof data.historyIndex === "number" && Number.isFinite(data.historyIndex)
-                ? Math.trunc(data.historyIndex) - offset
-                : -1;
-            if (
-              fullHistory.length > 0 &&
-              rawIndex >= 0 &&
-              rawIndex < fullHistory.length &&
-              fullHistory[rawIndex] === rawPath
-            ) {
-              tab.history = fullHistory;
-              tab.historyIndex = rawIndex;
-            }
-          }
-        }
-        tabs.push(tab);
-        if (tabs.length >= MAX_RESTORED_TABS_PER_PANE) break;
-      }
-      if (tabs.length === 0) {
-        const path = savedPaths[index] || home;
-        tabs.push(this.createTab(path));
-      }
-      const rawActive =
-        rawPane &&
-        typeof rawPane === "object" &&
-        typeof (rawPane as { activeIndex?: unknown }).activeIndex === "number"
-          ? Math.trunc((rawPane as { activeIndex: number }).activeIndex)
-          : 0;
-      const activeIndex = Math.max(0, Math.min(tabs.length - 1, rawActive));
-      return { id: `pane-${index + 1}`, tabs, activeTabId: tabs[activeIndex].id };
-    });
+    this.snapshots = normalizeSnapshots(saved.snapshots);
+    this.panes = this.buildPanes(normalizeSnapshotPanes(saved.panes), savedPaths, home);
     const visibleCount = layoutCount(this.layout);
     const savedActivePane =
       typeof saved.activePane === "number" && Number.isFinite(saved.activePane)
@@ -683,7 +785,38 @@ class AppState {
       search: null,
       loadSeq: 0,
       pendingNetworkPath: null,
+      pendingSearchQuery: null,
     };
+  }
+
+  /// 由正規化後的窗格資料建立四個窗格（啟動還原與快照還原共用）。
+  /// 空窗格以 fallbackPaths 對應位置或 home 補一個分頁。
+  private buildPanes(
+    snapshotPanes: SnapshotPane[],
+    fallbackPaths: string[],
+    home: string
+  ): Pane[] {
+    return Array.from({ length: 4 }, (_, index) => {
+      const snapshotPane = snapshotPanes[index];
+      const tabs: PaneTab[] = (snapshotPane?.tabs ?? []).map((snapshotTab) => {
+        const tab = this.createTab(snapshotTab.path);
+        tab.sortKey = snapshotTab.sortKey;
+        tab.sortDir = snapshotTab.sortDir;
+        tab.history = [...snapshotTab.history];
+        tab.historyIndex = snapshotTab.historyIndex;
+        tab.filter = snapshotTab.filter;
+        tab.pendingSearchQuery = snapshotTab.searchQuery;
+        return tab;
+      });
+      if (tabs.length === 0) {
+        tabs.push(this.createTab(fallbackPaths[index] || home));
+      }
+      const activeIndex = Math.max(
+        0,
+        Math.min(tabs.length - 1, snapshotPane?.activeIndex ?? 0)
+      );
+      return { id: `pane-${index + 1}`, tabs, activeTabId: tabs[activeIndex].id };
+    });
   }
 
   // ---------- 存取輔助 ----------
@@ -746,10 +879,17 @@ class AppState {
 
   private async ensurePaneLoaded(pane: Pane) {
     const tab = this.getActiveTabByPane(pane);
-    if (tab && !tab.listing && !tab.loading) {
+    if (!tab) return;
+    if (!tab.listing && !tab.loading) {
       await this.loadTab(tab, tab.path, {
         history: tab.history.length > 0 ? "none" : "initial",
       });
+    }
+    // 快照還原的分頁若原本在進階搜尋，首次載入後重新搜尋一次
+    if (tab.pendingSearchQuery && tab.listing && !tab.search) {
+      const query = tab.pendingSearchQuery;
+      tab.pendingSearchQuery = null;
+      await this.startSearch(tab, query);
     }
   }
 
@@ -2074,12 +2214,7 @@ class AppState {
     if (!pane) return;
     pane.activeTabId = tabId;
     this.activatePane(paneId);
-    const tab = this.getActiveTabByPane(pane);
-    if (tab && !tab.listing && !tab.loading) {
-      await this.loadTab(tab, tab.path, {
-        history: tab.history.length > 0 ? "none" : "initial",
-      });
-    }
+    await this.ensurePaneLoaded(pane);
     this.syncWatchers();
     this.updateDiskSpace();
     this.saveSoon();
@@ -2099,6 +2234,155 @@ class AppState {
     await Promise.all(this.visiblePanes().map((pane) => this.ensurePaneLoaded(pane)));
     this.syncWatchers();
     this.saveSoon();
+  }
+
+  // ---------- 工作狀態快照 ----------
+  /// 擷取目前版面與各窗格分頁，作為快照內容（深拷貝，之後的變更不影響快照）
+  private captureSnapshotState(): Omit<
+    WorkspaceSnapshot,
+    "id" | "name" | "createdAt" | "updatedAt"
+  > {
+    return {
+      layout: this.layout,
+      activePane: Math.max(
+        0,
+        this.visiblePanes().findIndex((pane) => pane.id === this.activePaneId)
+      ),
+      viewMode: this.viewMode,
+      showHidden: this.showHidden,
+      sidebarOpen: this.sidebarOpen,
+      sidebarWidth: this.sidebarWidth,
+      layoutSizing: cloneLayoutSizing(this.layoutSizing),
+      panes: normalizeSnapshotPanes(
+        this.panes.map((pane) => ({
+          activeIndex: Math.max(
+            0,
+            pane.tabs.findIndex((tab) => tab.id === pane.activeTabId)
+          ),
+          tabs: pane.tabs.map((tab) => ({
+            path: tab.pendingPath ?? tab.path,
+            sortKey: tab.sortKey,
+            sortDir: tab.sortDir,
+            history: [...tab.history],
+            historyIndex: tab.historyIndex,
+            filter: tab.filter,
+            searchQuery: tab.search?.query ?? tab.pendingSearchQuery ?? null,
+          })),
+        }))
+      ),
+    };
+  }
+
+  findSnapshotByName(name: string): WorkspaceSnapshot | undefined {
+    const clean = name.trim().toLowerCase();
+    if (!clean) return undefined;
+    return this.snapshots.find(
+      (snapshot) => snapshot.name.trim().toLowerCase() === clean
+    );
+  }
+
+  /// 建立新快照；名稱空白或與既有快照重複時回傳 null（覆蓋請用 overwriteSnapshot）
+  createSnapshot(name: string): WorkspaceSnapshot | null {
+    const clean = name.trim().slice(0, MAX_SNAPSHOT_NAME_LENGTH);
+    if (!clean || this.findSnapshotByName(clean)) return null;
+    if (this.snapshots.length >= MAX_SNAPSHOTS) {
+      this.toast("error", t("toast.snapshotLimit", { count: MAX_SNAPSHOTS }));
+      return null;
+    }
+    const now = Date.now();
+    const snapshot: WorkspaceSnapshot = {
+      id: newId("snapshot"),
+      name: clean,
+      createdAt: now,
+      updatedAt: now,
+      ...this.captureSnapshotState(),
+    };
+    this.snapshots = [snapshot, ...this.snapshots];
+    this.saveSoon();
+    this.toast("success", t("toast.snapshotCreated", { name: clean }));
+    return snapshot;
+  }
+
+  /// 以目前狀態覆蓋既有快照（保留 id 與建立時間，更新時間與名稱）
+  overwriteSnapshot(id: string, name?: string): boolean {
+    const index = this.snapshots.findIndex((snapshot) => snapshot.id === id);
+    if (index === -1) return false;
+    const existing = this.snapshots[index];
+    const clean = (name ?? existing.name).trim().slice(0, MAX_SNAPSHOT_NAME_LENGTH);
+    if (!clean) return false;
+    const updated: WorkspaceSnapshot = {
+      ...existing,
+      name: clean,
+      updatedAt: Date.now(),
+      ...this.captureSnapshotState(),
+    };
+    this.snapshots = [
+      updated,
+      ...this.snapshots.filter((snapshot) => snapshot.id !== id),
+    ];
+    this.saveSoon();
+    this.toast("success", t("toast.snapshotUpdated", { name: clean }));
+    return true;
+  }
+
+  renameSnapshot(id: string, name: string): boolean {
+    const clean = name.trim().slice(0, MAX_SNAPSHOT_NAME_LENGTH);
+    if (!clean) return false;
+    const duplicate = this.findSnapshotByName(clean);
+    if (duplicate && duplicate.id !== id) {
+      this.toast("error", t("toast.snapshotNameTaken", { name: clean }));
+      return false;
+    }
+    const snapshot = this.snapshots.find((item) => item.id === id);
+    if (!snapshot) return false;
+    snapshot.name = clean;
+    this.snapshots = [...this.snapshots];
+    this.saveSoon();
+    return true;
+  }
+
+  deleteSnapshot(id: string) {
+    const snapshot = this.snapshots.find((item) => item.id === id);
+    if (!snapshot) return;
+    this.snapshots = this.snapshots.filter((item) => item.id !== id);
+    this.saveSoon();
+    this.toast("success", t("toast.snapshotDeleted", { name: snapshot.name }));
+  }
+
+  /// 還原快照：整組套用版面與分頁，取代目前狀態（快照本身不變）
+  async restoreSnapshot(id: string): Promise<boolean> {
+    const snapshot = this.snapshots.find((item) => item.id === id);
+    if (!snapshot) return false;
+    for (const pane of this.panes) {
+      for (const tab of pane.tabs) {
+        if (tab.search?.running) {
+          void api.cancelSearch(tab.search.id).catch(() => {});
+        }
+      }
+    }
+    this.layout = snapshot.layout;
+    this.viewMode = snapshot.viewMode;
+    this.showHidden = snapshot.showHidden;
+    this.sidebarOpen = snapshot.sidebarOpen;
+    this.sidebarWidth = snapshot.sidebarWidth;
+    this.layoutSizing = cloneLayoutSizing(snapshot.layoutSizing);
+    this.panes = this.buildPanes(
+      snapshot.panes,
+      [],
+      this.systemDirs?.home ?? "/"
+    );
+    const visibleCount = layoutCount(this.layout);
+    this.activePaneId = `pane-${Math.max(0, Math.min(visibleCount - 1, snapshot.activePane)) + 1}`;
+    this.dialog = null;
+    this.contextMenu = null;
+    this.renaming = null;
+    if (this.editingAddress) this.setEditingAddress(false);
+    await Promise.all(this.visiblePanes().map((pane) => this.ensurePaneLoaded(pane)));
+    this.syncWatchers();
+    this.updateDiskSpace();
+    this.saveSoon();
+    this.toast("success", t("toast.snapshotRestored", { name: snapshot.name }));
+    return true;
   }
 
   private systemThemeQuery: MediaQueryList | null = null;
@@ -3385,6 +3669,7 @@ class AppState {
       previewPanelSize: this.previewPanelSize,
       layoutSizing: this.layoutSizing,
       openWithDefaults: this.openWithDefaults,
+      snapshots: this.snapshots,
       panes: this.panes.map((pane) => {
         const activeIndex = Math.max(
           0,

@@ -278,6 +278,8 @@ export type PaneTab = {
   pendingNetworkPath?: string | null;
   /// 正在載入的目標路徑（載入完成前 tab.path 仍是舊路徑）
   pendingPath?: string | null;
+  /// 快照還原後、此分頁首次載入時要重新執行的進階搜尋關鍵字
+  pendingSearchQuery?: string | null;
 };
 
 export type Pane = {
@@ -289,6 +291,40 @@ export type Pane = {
 export type ClipboardState = {
   mode: "copy" | "cut";
   paths: string[];
+};
+
+/// 快照裡單一分頁的狀態（不含目錄內容與選取，還原時重新載入）
+export type SnapshotTab = {
+  path: string;
+  sortKey: SortKey;
+  sortDir: SortDir;
+  history: string[];
+  historyIndex: number;
+  filter: string;
+  /// 進階搜尋關鍵字；還原後重新搜尋，null 表示一般目錄檢視
+  searchQuery: string | null;
+};
+
+export type SnapshotPane = {
+  activeIndex: number;
+  tabs: SnapshotTab[];
+};
+
+/// 使用者手動建立的工作狀態快照：版面＋各窗格分頁，還原時整組套用。
+/// 之後的變更不會自動寫回快照，要更新需明確覆蓋。
+export type WorkspaceSnapshot = {
+  id: string;
+  name: string;
+  createdAt: number;
+  updatedAt: number;
+  layout: LayoutPreset;
+  activePane: number;
+  viewMode: ViewMode;
+  showHidden: boolean;
+  sidebarOpen: boolean;
+  sidebarWidth: number;
+  layoutSizing: Record<string, LayoutSizing>;
+  panes: SnapshotPane[];
 };
 
 export type Toast = {
@@ -354,6 +390,7 @@ export type DialogState =
   | { type: "properties"; path: string }
   | { type: "permissions"; paths: string[] }
   | { type: "launchers" }
+  | { type: "snapshots" }
   | { type: "network"; editing: NetworkLocation | null }
   | { type: "preview"; path: string; name: string }
   | { type: "compare"; pathA: string; pathB: string }
