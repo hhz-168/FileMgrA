@@ -46,5 +46,11 @@
   .type-icon {
     flex: none;
     display: block;
+    /* 跟隨主題圖示風格；類型辨識色（style:color）不變 */
+    stroke-width: var(--icon-stroke-width, 1.8);
+    stroke-linecap: var(--icon-linecap, round);
+    stroke-linejoin: var(--icon-linejoin, round);
+    fill: var(--icon-fill, none);
+    filter: var(--icon-filter, none);
   }
 </style>

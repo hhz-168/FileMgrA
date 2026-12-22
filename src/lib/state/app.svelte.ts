@@ -2115,7 +2115,13 @@ class AppState {
     const root = document.documentElement;
     root.dataset.theme = resolved;
     root.style.colorScheme =
-      resolved === "light" || resolved === "nord" || resolved === "sepia" ? "light" : "dark";
+      resolved === "light" ||
+      resolved === "nord" ||
+      resolved === "sepia" ||
+      resolved === "sakura" ||
+      resolved === "lavender"
+        ? "light"
+        : "dark";
     try {
       localStorage.setItem("filemgra-theme", this.theme);
     } catch {
@@ -3516,6 +3522,11 @@ export const THEME_IDS: ThemeId[] = [
   "forest",
   "nord",
   "sepia",
+  "sakura",
+  "ocean",
+  "lavender",
+  "amoled",
+  "sunset",
 ];
 
 export const app = new AppState();

@@ -184,7 +184,19 @@ export interface ClipboardFiles {
   cut: boolean;
 }
 
-export type ThemeId = "system" | "light" | "dark" | "midnight" | "forest" | "nord" | "sepia";
+export type ThemeId =
+  | "system"
+  | "light"
+  | "dark"
+  | "midnight"
+  | "forest"
+  | "nord"
+  | "sepia"
+  | "sakura"
+  | "ocean"
+  | "lavender"
+  | "amoled"
+  | "sunset";
 
 export type ColumnKey = "name" | "dir" | "size" | "modified" | "type";
 
