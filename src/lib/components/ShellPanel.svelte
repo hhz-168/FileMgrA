@@ -48,8 +48,16 @@
   const terminals = new Map<string, { term: Terminal; fit: FitAddon }>();
   let seq = 0;
   let bodyEl = $state<HTMLDivElement | null>(null);
-  let resizeObserver: ResizeObserver | null = null;
   const unlisteners: UnlistenFn[] = [];
+  // 事件訂閱就緒前不自動開 shell，避免 PTY prompt 在 listen 註冊前輸出而遺失
+  let listenersReady = $state(false);
+  // 終端機尚未建立時先緩衝輸出，建立後補寫（spawn/掛載競態）
+  const pendingOutput = new Map<string, Uint8Array[]>();
+  const pendingExit = new Set<string>();
+
+  function nextFrame(): Promise<void> {
+    return new Promise((resolve) => requestAnimationFrame(() => resolve()));
+  }
 
   function decodeBase64(data: string): Uint8Array {
     const binary = atob(data);
@@ -80,24 +88,50 @@
       void api.terminalWrite(tab.id, data).catch(() => {});
     });
     terminals.set(tab.id, { term, fit });
+    const buffered = pendingOutput.get(tab.id);
+    if (buffered) {
+      pendingOutput.delete(tab.id);
+      for (const chunk of buffered) term.write(chunk);
+    }
+    if (pendingExit.delete(tab.id)) {
+      term.writeln(`\r\n\x1b[90m${$t("shell.processExited")}\x1b[0m`);
+    }
+  }
+
+  async function ensureTerminal(tab: ShellTab) {
+    // host 可能尚未掛載/版面未定：等 tick + frame 重試，避免建立失敗後永遠空白
+    for (let attempt = 0; attempt < 10 && !terminals.has(tab.id); attempt++) {
+      await tick();
+      await nextFrame();
+      createTerminal(tab);
+    }
   }
 
   function fitActive() {
-    if (!activeId) return;
+    if (!activeId || !app.shellPanelOpen) return;
     const entry = terminals.get(activeId);
     if (!entry) return;
+    const host = document.getElementById(`shell-term-${activeId}`);
+    // 面板剛開啟版面未定時尺寸可能是 0，此時 fit 會把終端機縮成看不見
+    if (!host || host.clientWidth === 0 || host.clientHeight === 0) return;
     try {
       entry.fit.fit();
     } catch {
       return;
     }
+    entry.term.refresh(0, entry.term.rows - 1);
     void api.terminalResize(activeId, entry.term.cols, entry.term.rows).catch(() => {});
+  }
+
+  async function fitActiveSoon() {
+    await tick();
+    await nextFrame();
+    fitActive();
   }
 
   async function activate(id: string) {
     activeId = id;
-    await tick();
-    fitActive();
+    await fitActiveSoon();
     terminals.get(id)?.term.focus();
   }
 
@@ -121,9 +155,8 @@
     };
     tabs = [...tabs, tab];
     activeId = id;
-    await tick();
-    createTerminal(tab);
-    fitActive();
+    await ensureTerminal(tab);
+    await fitActiveSoon();
     const entry = terminals.get(id);
     const cwd = app.getActiveTab()?.path ?? null;
     try {
@@ -139,6 +172,8 @@
       entry?.term.writeln(`\r\n\x1b[31m${toAppError(err).message}\x1b[0m`);
       tabs = tabs.map((item) => (item.id === id ? { ...item, exited: true } : item));
     }
+    // spawn 後版面可能才穩定，再 fit 一次同步 PTY 尺寸並重繪 prompt
+    await fitActiveSoon();
     entry?.term.focus();
   }
 
@@ -196,9 +231,8 @@
     const tab: ShellTab = { id, kind: "serial", title, exited: false };
     tabs = [...tabs, tab];
     activeId = id;
-    await tick();
-    createTerminal(tab);
-    fitActive();
+    await ensureTerminal(tab);
+    await fitActiveSoon();
     try {
       await api.terminalSpawnSerial(id, {
         port: formPort,
@@ -229,6 +263,8 @@
     void api.terminalKill(id).catch(() => {});
     terminals.get(id)?.term.dispose();
     terminals.delete(id);
+    pendingOutput.delete(id);
+    pendingExit.delete(id);
     const index = tabs.findIndex((tab) => tab.id === id);
     tabs = tabs.filter((tab) => tab.id !== id);
     if (activeId === id) {
@@ -258,21 +294,43 @@
     window.addEventListener("pointerup", onUp);
   }
 
-  // 面板開啟且尚無分頁時自動開一個 shell（VS Code 行為）
+  // 面板開啟且尚無分頁時自動開一個 shell（VS Code 行為）；
+  // 必須等事件訂閱就緒，否則 prompt 輸出會在 listen 註冊前遺失
   $effect(() => {
-    if (app.shellPanelOpen && tabs.length === 0 && !serialFormOpen) {
+    if (listenersReady && app.shellPanelOpen && tabs.length === 0 && !serialFormOpen) {
       void newShellTab();
     }
     if (app.shellPanelOpen && activeId) {
-      void tick().then(() => fitActive());
+      void fitActiveSoon();
     }
+  });
+
+  // ResizeObserver 跟隨 bodyEl（面板開關/元素更換時重新綁定，尺寸變化即 refit）
+  $effect(() => {
+    if (!bodyEl) return;
+    const observer = new ResizeObserver(() => fitActive());
+    observer.observe(bodyEl);
+    return () => observer.disconnect();
   });
 
   onMount(async () => {
     void loadProfiles();
     unlisteners.push(
       await listen<{ id: string; data: string }>("terminal-output", (event) => {
-        terminals.get(event.payload.id)?.term.write(decodeBase64(event.payload.data));
+        const bytes = decodeBase64(event.payload.data);
+        const entry = terminals.get(event.payload.id);
+        if (entry) {
+          entry.term.write(bytes);
+        } else {
+          const buffered = pendingOutput.get(event.payload.id) ?? [];
+          buffered.push(bytes);
+          // 上限約 1MB，避免異常時無限累積
+          let total = buffered.reduce((sum, chunk) => sum + chunk.length, 0);
+          while (total > 1024 * 1024 && buffered.length > 1) {
+            total -= buffered.shift()!.length;
+          }
+          pendingOutput.set(event.payload.id, buffered);
+        }
       })
     );
     unlisteners.push(
@@ -282,20 +340,19 @@
         tabs = tabs.map((item) =>
           item.id === tab.id ? { ...item, exited: true } : item
         );
-        terminals
-          .get(tab.id)
-          ?.term.writeln(`\r\n\x1b[90m${$t("shell.processExited")}\x1b[0m`);
+        const entry = terminals.get(tab.id);
+        if (entry) {
+          entry.term.writeln(`\r\n\x1b[90m${$t("shell.processExited")}\x1b[0m`);
+        } else {
+          pendingExit.add(tab.id);
+        }
       })
     );
-    if (bodyEl) {
-      resizeObserver = new ResizeObserver(() => fitActive());
-      resizeObserver.observe(bodyEl);
-    }
+    listenersReady = true;
   });
 
   onDestroy(() => {
     for (const unlisten of unlisteners) unlisten();
-    resizeObserver?.disconnect();
     for (const [id, entry] of terminals) {
       void api.terminalKill(id).catch(() => {});
       entry.term.dispose();
@@ -304,8 +361,12 @@
   });
 </script>
 
-{#if app.shellPanelOpen}
-  <section class="shell-panel" style="height: {app.shellPanelHeight}px">
+<!-- 面板常駐掛載、關閉時隱藏：避免 {#if} 卸載銷毀 xterm DOM 後重開空白 -->
+<section
+  class="shell-panel"
+  class:panel-hidden={!app.shellPanelOpen}
+  style="height: {app.shellPanelHeight}px"
+>
     <div
       class="drag-handle"
       role="separator"
@@ -545,9 +606,13 @@
       {/if}
     </div>
   </section>
-{/if}
+
 
 <style>
+  .shell-panel.panel-hidden {
+    display: none;
+  }
+
   .shell-panel {
     position: relative;
     display: flex;
