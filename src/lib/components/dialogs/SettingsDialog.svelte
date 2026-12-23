@@ -78,6 +78,51 @@
       text: "#3b3323",
       accent: "#b0661f",
     },
+    {
+      id: "sakura",
+      labelKey: "dialog.themeSakura",
+      bg: "#fdf3f6",
+      panel: "#ffffff",
+      border: "#f2d7e0",
+      text: "#3d2430",
+      accent: "#d14d7e",
+    },
+    {
+      id: "ocean",
+      labelKey: "dialog.themeOcean",
+      bg: "#06202b",
+      panel: "#0a2b3a",
+      border: "#14404f",
+      text: "#e2f4f8",
+      accent: "#2ec4d8",
+    },
+    {
+      id: "lavender",
+      labelKey: "dialog.themeLavender",
+      bg: "#f4f1fb",
+      panel: "#ffffff",
+      border: "#e0d6f2",
+      text: "#2e2445",
+      accent: "#7c4dd6",
+    },
+    {
+      id: "amoled",
+      labelKey: "dialog.themeAmoled",
+      bg: "#000000",
+      panel: "#0a0a0c",
+      border: "#1e1e24",
+      text: "#f2f4f8",
+      accent: "#4da3ff",
+    },
+    {
+      id: "sunset",
+      labelKey: "dialog.themeSunset",
+      bg: "#1d1220",
+      panel: "#281830",
+      border: "#3a2544",
+      text: "#fbeee6",
+      accent: "#ff8a4d",
+    },
   ];
 
   const CURRENT_VERSION = "0.2.2";
@@ -149,7 +194,7 @@
   }
 </script>
 
-<Modal title={$t("dialog.settingsTitle")} onClose={() => app.closeDialog()} width="500px">
+<Modal title={$t("dialog.settingsTitle")} onClose={() => app.closeDialog()} width="500px" blur={false}>
   <section class="section">
     <h3>{$t("dialog.settingsTheme")}</h3>
     <div class="theme-grid" role="radiogroup" aria-label={$t("dialog.settingsTheme")}>

@@ -203,6 +203,12 @@
         [14, 4, 7, 16, 1.5],
       ],
     },
+    camera: {
+      paths: [
+        "M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z",
+      ],
+      circles: [[12, 13, 4]],
+    },
   };
 </script>
 
@@ -233,5 +239,11 @@
   .icon {
     flex: none;
     display: block;
+    /* 圖示風格隨主題 CSS 變數變（線寬／線帽／雙色填色／光暈），只改呈現 */
+    stroke-width: var(--icon-stroke-width, 1.8);
+    stroke-linecap: var(--icon-linecap, round);
+    stroke-linejoin: var(--icon-linejoin, round);
+    fill: var(--icon-fill, none);
+    filter: var(--icon-filter, none);
   }
 </style>

@@ -176,6 +176,18 @@
 
   <button
     type="button"
+    class="toggle-chip"
+    title={$t("toolbar.snapshotsHint")}
+    onclick={() => (app.dialog = { type: "snapshots" })}
+  >
+    <Icon name="camera" size={15} />
+    <span>{$t("toolbar.snapshots")}</span>
+    {#if app.snapshots.length > 0}
+      <span class="snapshot-count">{app.snapshots.length}</span>
+    {/if}
+  </button>
+  <button
+    type="button"
     class="icon-btn"
     title={$t("toolbar.undo")}
     aria-label={$t("toolbar.undo")}
@@ -330,6 +342,18 @@
   .toggle-chip.active {
     background: var(--accent-soft);
     color: var(--accent);
+  }
+
+  .snapshot-count {
+    min-width: 18px;
+    padding: 0 5px;
+    border-radius: 999px;
+    background: var(--accent-soft);
+    color: var(--accent);
+    font-size: 11px;
+    font-weight: 700;
+    line-height: 18px;
+    text-align: center;
   }
 
   .columns-wrap {

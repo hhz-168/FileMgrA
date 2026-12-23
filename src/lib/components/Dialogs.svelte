@@ -12,6 +12,7 @@
   import SettingsDialog from "./dialogs/SettingsDialog.svelte";
   import SftpLoginDialog from "./dialogs/SftpLoginDialog.svelte";
   import ShortcutsDialog from "./dialogs/ShortcutsDialog.svelte";
+  import SnapshotsDialog from "./dialogs/SnapshotsDialog.svelte";
 </script>
 
 {#if app.dialog}
@@ -63,5 +64,7 @@
     <ShortcutsDialog />
   {:else if app.dialog.type === "settings"}
     <SettingsDialog />
+  {:else if app.dialog.type === "snapshots"}
+    <SnapshotsDialog />
   {/if}
 {/if}

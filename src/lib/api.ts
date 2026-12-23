@@ -67,8 +67,8 @@ export const api = {
   writeFileClipboard: (paths: string[], cut: boolean) =>
     invoke<void>("write_file_clipboard", { paths, cut }),
   readFileClipboard: () => invoke<ClipboardFiles | null>("read_file_clipboard"),
-  showWindowsShellMenu: (path: string, x: number, y: number) =>
-    invoke<void>("show_windows_shell_menu", { path, x, y }),
+  showWindowsShellMenu: (paths: string[], x: number, y: number) =>
+    invoke<void>("show_windows_shell_menu", { paths, x, y }),
   startDrag: async (paths: string[]) => {
     const onEvent = new Channel<unknown>();
     await invoke("plugin:drag|start_drag", {

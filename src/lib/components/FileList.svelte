@@ -731,9 +731,9 @@
               <span class="grid-icon">
                 {#if entry.isDir}
                   {#if isComputer}
-                    <span class="drive-icon"><Icon name="hard-drive" size={40} /></span>
+                    <span class="drive-icon"><Icon name="hard-drive" size={52} /></span>
                   {:else}
-                    <span class="folder-icon grid-folder-icon"><Icon name="folder" size={38} /></span>
+                    <span class="folder-icon grid-folder-icon"><Icon name="folder" size={56} /></span>
                   {/if}
                 {:else if thumbUrl(entry)}
                   <img class="grid-thumb" src={thumbUrl(entry)} alt="" draggable="false" />
@@ -1222,7 +1222,11 @@
 
   .grid-folder-icon :global(svg) {
     fill: currentColor;
-    stroke: color-mix(in srgb, #c1821f 70%, transparent);
+    /* 圖示檢視的 folder 用實色細描邊、關掉主題光暈，避免大尺寸下邊緣發糊 */
+    stroke: #b97a1a;
+    stroke-width: 1.1;
+    filter: none;
+    shape-rendering: geometricPrecision;
   }
 
   .grid-file-icon {
