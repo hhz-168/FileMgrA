@@ -579,15 +579,13 @@
     "split": "Split terminal",
     "closePane": "Close split pane",
     "copyOnSelect": "Copy on select",
-    "followPane": "Terminal follows folder",
-    "cdToPane": "cd to current folder",
-    "syncUnsupported": "This shell has no reliable prompt reporting, so automatic following is disabled for it. Use “cd to current folder” manually.",
     "logStart": "Start log",
     "logStop": "Stop log",
     "logTimestamps": "Timestamps",
     "sendFile": "Send file…",
     "cancelSend": "Cancel",
     "sendDone": "File sent",
-    "sendCancelled": "Send cancelled"
+    "sendCancelled": "Send cancelled",
+    "sftpUnsupported": "Cannot open a terminal at a remote SFTP location"
   }
 }

@@ -80,7 +80,6 @@ export const api = {
   deleteLauncher: (id: string) => invoke<void>("delete_launcher", { id }),
   openWithLauncher: (launcherId: string, paths: string[]) =>
     invoke<void>("open_with_launcher", { launcherId, paths }),
-  openInTerminal: (dir: string) => invoke<void>("open_in_terminal", { dir }),
   openDefault: (path: string) => invoke<void>("open_default", { path }),
   printFile: (path: string) => invoke<void>("print_file", { path }),
   revealInFileManager: (path: string) => invoke<void>("reveal_in_file_manager", { path }),

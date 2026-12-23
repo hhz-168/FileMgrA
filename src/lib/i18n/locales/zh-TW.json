@@ -579,15 +579,13 @@
     "split": "分割終端機",
     "closePane": "關閉分割窗格",
     "copyOnSelect": "選取自動複製",
-    "followPane": "終端機跟隨窗格",
-    "cdToPane": "cd 到目前窗格路徑",
-    "syncUnsupported": "此 Shell 無法可靠回報 prompt 狀態，自動跟隨不啟用；請用手動「cd 到目前窗格路徑」。",
     "logStart": "開始 Log",
     "logStop": "停止 Log",
     "logTimestamps": "時間戳",
     "sendFile": "傳送檔案…",
     "cancelSend": "取消傳送",
     "sendDone": "檔案傳送完成",
-    "sendCancelled": "已取消傳送"
+    "sendCancelled": "已取消傳送",
+    "sftpUnsupported": "無法在遠端 SFTP 位置開啟終端機"
   }
 }

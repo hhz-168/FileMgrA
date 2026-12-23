@@ -517,8 +517,9 @@ class AppState {
   /** 終端機選取自動複製（PuTTY 式，預設開） */
   shellCopyOnSelect = $state(true);
   shellFontSize = $state(13);
-  /** 終端機跟隨窗格：窗格切換目錄時自動 cd（預設關） */
-  shellFollowPane = $state(false);
+  /** 右鍵「在終端機中開啟」請求：ShellPanel 監聽後在 panel 新增分頁 */
+  shellOpenRequest = $state<{ dir: string; seq: number } | null>(null);
+  private shellOpenSeq = 0;
   networkLocations = $state<NetworkLocation[]>([]);
   mountedNetworks = $state<Record<string, string>>({});
   networkStatus = $state<Record<string, NetworkStatus>>({});
@@ -687,15 +688,6 @@ class AppState {
     }
     if (typeof saved.shellFontSize === "number" && Number.isFinite(saved.shellFontSize)) {
       this.shellFontSize = Math.max(8, Math.min(32, Math.round(saved.shellFontSize)));
-    }
-    if (typeof saved.shellFollowPane === "boolean") {
-      this.shellFollowPane = saved.shellFollowPane;
-    } else if (
-      // 舊版四模式遷移：含「終端機跟隨窗格」的模式視為開，其餘為關
-      saved.shellCwdSyncMode === "terminalFollows" ||
-      saved.shellCwdSyncMode === "bidirectional"
-    ) {
-      this.shellFollowPane = true;
     }
     this.panes = this.buildPanes(normalizeSnapshotPanes(saved.panes), savedPaths, home);
     const visibleCount = layoutCount(this.layout);
@@ -1488,12 +1480,8 @@ class AppState {
     }
   }
 
-  async openInTerminal(dir: string) {
-    try {
-      await api.openInTerminal(dir);
-    } catch (err) {
-      this.errorToast(err);
-    }
+  openInTerminal(dir: string) {
+    this.openInTerminalPanel(dir);
   }
 
   async reveal(path: string) {
@@ -2493,9 +2481,14 @@ class AppState {
     this.saveSoon();
   }
 
-  setShellFollowPane(on: boolean) {
-    this.shellFollowPane = on;
-    this.saveSoon();
+  /** 在下方終端機面板新增分頁開啟指定資料夾（預設 profile） */
+  openInTerminalPanel(dir: string) {
+    if (dir.startsWith("sftp://")) {
+      this.toast("error", t("shell.sftpUnsupported"));
+      return;
+    }
+    this.setShellPanelOpen(true);
+    this.shellOpenRequest = { dir, seq: ++this.shellOpenSeq };
   }
 
   toggleSidebar() {
@@ -3740,7 +3733,6 @@ class AppState {
       shellDefaultProfile: this.shellDefaultProfile,
       shellCopyOnSelect: this.shellCopyOnSelect,
       shellFontSize: this.shellFontSize,
-      shellFollowPane: this.shellFollowPane,
       panes: this.panes.map((pane) => {
         const activeIndex = Math.max(
           0,

@@ -50,7 +50,6 @@ pub fn run() {
             commands::launchers::list_launchers,
             commands::launchers::save_launcher,
             commands::launchers::delete_launcher,
-            commands::launchers::open_in_terminal,
             commands::launchers::open_with_launcher,
             commands::launchers::open_default,
             commands::launchers::print_file,

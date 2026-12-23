@@ -474,7 +474,7 @@ fn spawn_program(program: &str, args: &[String], cwd: Option<&Path>) -> AppResul
     Ok(())
 }
 
-#[tauri::command]
+/// 外部終端機視窗（僅供「開啟方式」內建 terminal launcher 使用）
 pub fn open_in_terminal(dir: String) -> AppResult<()> {
     if crate::commands::sftp::is_sftp_path(&dir) {
         return Err(AppError::new(

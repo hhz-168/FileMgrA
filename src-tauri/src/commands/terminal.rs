@@ -269,26 +269,6 @@ fn wsl_distros(wsl_exe: &std::path::Path) -> Vec<String> {
         .collect()
 }
 
-/// Shell integration：prompt 時回報 cwd（OSC 7 / OSC 9;9）與 prompt 標記（OSC 133 A/B），
-/// 供 cwd 雙向同步判斷「閒置於 prompt」。拿不到可靠標記的 shell 不注入、不猜。
-const POWERSHELL_HOOK: &str = "$global:__fmOrigPrompt=$function:prompt; function global:prompt { $p=$PWD.ProviderPath; if (-not $p) { $p=$PWD.Path }; $u='file:///'+($p -replace '\\\\','/'); [Console]::Write([char]27+']7;'+$u+[char]7); [Console]::Write([char]27+']133;A'+[char]7); $r=& $global:__fmOrigPrompt; [Console]::Write([char]27+']133;B'+[char]7); return $r }";
-const BASH_HOOK: &str = "printf '\\033]7;file://%s%s\\007\\033]133;A\\007' \"$HOSTNAME\" \"$PWD\"; printf '\\033]133;B\\007'";
-const CMD_PROMPT: &str = "$E]9;9;$P$E\\$E]133;A$E\\$P$G$E]133;B$E\\";
-
-fn powershell_args() -> Vec<String> {
-    // Hook 以 -EncodedCommand 傳入，避免 ConPTY 命令列引號把含引號/分號的 script 切碎
-    let utf16: Vec<u8> = POWERSHELL_HOOK
-        .encode_utf16()
-        .flat_map(|unit| unit.to_le_bytes())
-        .collect();
-    vec![
-        "-NoLogo".into(),
-        "-NoExit".into(),
-        "-EncodedCommand".into(),
-        base64::engine::general_purpose::STANDARD.encode(utf16),
-    ]
-}
-
 fn detect_profiles() -> Vec<ProfileDef> {
     let mut profiles: Vec<ProfileDef> = Vec::new();
     #[cfg(target_os = "windows")]
@@ -303,7 +283,7 @@ fn detect_profiles() -> Vec<ProfileDef> {
                 id: "pwsh".into(),
                 label: "PowerShell".into(),
                 program: path.to_string_lossy().into_owned(),
-                args: powershell_args(),
+                args: vec!["-NoLogo".into()],
                 env: Vec::new(),
                 can_elevate: true,
                 wsl_distro: None,
@@ -316,7 +296,7 @@ fn detect_profiles() -> Vec<ProfileDef> {
                 id: "powershell".into(),
                 label: "Windows PowerShell".into(),
                 program: powershell.to_string_lossy().into_owned(),
-                args: powershell_args(),
+                args: vec!["-NoLogo".into()],
                 env: Vec::new(),
                 can_elevate: true,
                 wsl_distro: None,
@@ -330,7 +310,7 @@ fn detect_profiles() -> Vec<ProfileDef> {
                 label: "Command Prompt".into(),
                 program: cmd.to_string_lossy().into_owned(),
                 args: vec!["/K".into(), "chcp 65001 >nul".into()],
-                env: vec![("PROMPT".into(), CMD_PROMPT.into())],
+                env: Vec::new(),
                 can_elevate: true,
                 wsl_distro: None,
             });
@@ -349,7 +329,7 @@ fn detect_profiles() -> Vec<ProfileDef> {
                 label: "Git Bash".into(),
                 program: path.to_string_lossy().into_owned(),
                 args: vec!["--login".into(), "-i".into()],
-                env: vec![("PROMPT_COMMAND".into(), BASH_HOOK.into())],
+                env: Vec::new(),
                 can_elevate: false,
                 wsl_distro: None,
             });
@@ -363,10 +343,7 @@ fn detect_profiles() -> Vec<ProfileDef> {
                     label: format!("WSL: {distro}"),
                     program: wsl.to_string_lossy().into_owned(),
                     args: vec!["-d".into(), distro.clone()],
-                    env: vec![
-                        ("PROMPT_COMMAND".into(), BASH_HOOK.into()),
-                        ("WSLENV".into(), "PROMPT_COMMAND/u".into()),
-                    ],
+                    env: Vec::new(),
                     can_elevate: false,
                     wsl_distro: Some(distro),
                 });
@@ -397,17 +374,12 @@ fn detect_profiles() -> Vec<ProfileDef> {
                 continue;
             }
             seen.push(name.clone());
-            let env = if name == "bash" {
-                vec![("PROMPT_COMMAND".into(), BASH_HOOK.into())]
-            } else {
-                Vec::new()
-            };
             profiles.push(ProfileDef {
                 id: format!("unix:{name}"),
                 label: name,
                 program: path,
                 args: vec!["-l".into()],
-                env,
+                env: Vec::new(),
                 can_elevate: false,
                 wsl_distro: None,
             });

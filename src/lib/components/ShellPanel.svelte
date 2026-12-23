@@ -38,13 +38,6 @@
     sent: number;
     total: number;
   };
-  type SessionMeta = {
-    cwd: string | null;
-    promptReady: boolean;
-    userDirty: boolean;
-    lastUserInputAt: number;
-  };
-
   const BAUD_RATES = [
     300, 1200, 2400, 4800, 9600, 14400, 19200, 38400, 57600, 115200, 230400, 460800, 921600,
   ];
@@ -75,16 +68,12 @@
     string,
     { term: Terminal; fit: FitAddon; search: SearchAddon; lastCols: number; lastRows: number }
   >();
-  const sessionMeta = new Map<string, SessionMeta>();
   let seq = 0;
   let bodyEl = $state<HTMLDivElement | null>(null);
   const unlisteners: UnlistenFn[] = [];
   let listenersReady = $state(false);
   const pendingOutput = new Map<string, Uint8Array[]>();
   const pendingExit = new Set<string>();
-  let lastSeenPanePath = "";
-  // 終端機忙碌（程式執行中/打到一半）時先記下待跟隨的窗格路徑，回到 prompt 再 cd
-  let pendingCdPath = "";
 
   const activeTab = $derived(tabs.find((tab) => tab.id === activeTabId) ?? null);
   const activePane = $derived(
@@ -97,15 +86,6 @@
   );
   const elevatedProfiles = $derived(profiles.filter((profile) => profile.canElevate));
   const activeSerialUi = $derived(activePane ? serialUi[activePane.id] : undefined);
-  const followPane = $derived(app.shellFollowPane);
-  // 有 shell integration（OSC cwd/prompt 標記）的 profile；其餘不自動同步、不猜
-  const integrationSupported = $derived(
-    !!activePane &&
-      activePane.kind === "shell" &&
-      !!activePane.profileId &&
-      (["pwsh", "powershell", "cmd", "git-bash", "unix:bash"].includes(activePane.profileId) ||
-        activePane.profileId.startsWith("wsl:"))
-  );
 
   function nextFrame(): Promise<void> {
     return new Promise((resolve) => requestAnimationFrame(() => resolve()));
@@ -116,15 +96,6 @@
     const bytes = new Uint8Array(binary.length);
     for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
     return bytes;
-  }
-
-  function meta(id: string): SessionMeta {
-    let entry = sessionMeta.get(id);
-    if (!entry) {
-      entry = { cwd: null, promptReady: false, userDirty: false, lastUserInputAt: 0 };
-      sessionMeta.set(id, entry);
-    }
-    return entry;
   }
 
   function defaultSerialUi(): SerialUi {
@@ -153,84 +124,6 @@
     if (drive) return `${drive[1].toUpperCase()}:${(drive[2] ?? "\\").replace(/\//g, "\\")}`;
     return path;
   }
-
-  function cdCommand(pane: TermPane, windowsPath: string): string {
-    const id = pane.profileId ?? "";
-    if (id === "pwsh" || id === "powershell") {
-      return `Set-Location -LiteralPath '${windowsPath.replace(/'/g, "''")}'`;
-    }
-    if (id === "cmd") return `cd /d "${windowsPath}"`;
-    if (id.startsWith("wsl:")) {
-      const posix = windowsPath
-        .replace(/^([a-zA-Z]):/, (_, d: string) => `/mnt/${d.toLowerCase()}`)
-        .replace(/\\/g, "/");
-      return `cd '${posix.replace(/'/g, "'\\''")}'`;
-    }
-    if (id === "git-bash") {
-      const posix = windowsPath
-        .replace(/^([a-zA-Z]):/, (_, d: string) => `/${d.toLowerCase()}`)
-        .replace(/\\/g, "/");
-      return `cd '${posix.replace(/'/g, "'\\''")}'`;
-    }
-    return `cd '${windowsPath.replace(/'/g, "'\\''")}'`;
-  }
-
-  // ---------- 終端機跟隨窗格 ----------
-  // OSC 7 / 9;9 回報的 cwd 只用來判斷「是否已在目標目錄」與 cd 是否執行成功，
-  // 不再反向導航窗格（窗格跟隨終端機已移除）。
-  function recordTerminalCwd(sessionId: string, rawPath: string) {
-    meta(sessionId).cwd = toWindowsPath(rawPath);
-  }
-
-  // 回傳 "sent" 已送出、"busy" 忙碌待補送、"skip" 不需/不能送
-  function sendCdToActiveTerminal(manual: boolean): "sent" | "busy" | "skip" {
-    const pane = activePane;
-    const target = app.getActiveTab()?.path;
-    if (!pane || pane.kind !== "shell" || !target) return "skip";
-    const entry = meta(pane.id);
-    if (!manual) {
-      if (!integrationSupported) return "skip";
-      if (entry.cwd === target) return "skip";
-      // 自動送 cd 只在 shell integration 確認閒置於 prompt 且使用者沒打到一半時；
-      // 忙碌時由呼叫端記下 pending，回到 prompt 再補送，絕不注入執行中的程式。
-      if (!entry.promptReady || entry.userDirty) return "busy";
-    }
-    pendingCdPath = "";
-    entry.promptReady = false;
-    const sentAt = Date.now();
-    const command = cdCommand(pane, target);
-    // 文字與 Enter 分開送：同一 chunk 送入時 PSReadLine 會把整段當貼上，
-    // 尾端 \r 變成換行而非 AcceptLine，指令停在 prompt 不執行（focus 後才跑）。
-    // Enter 獨立成一次寫入才會被當成按鍵立即執行，不需 focus 終端機。
-    void (async () => {
-      try {
-        await api.terminalWrite(pane.id, command);
-        await new Promise((resolve) => setTimeout(resolve, 120));
-        await api.terminalWrite(pane.id, "\r");
-      } catch {
-        return;
-      }
-      // 保底：700ms 後 cwd 仍未變且使用者沒有介入打字，補送一次 Enter
-      setTimeout(() => {
-        const current = meta(pane.id);
-        if (current.cwd === target) return;
-        if (current.lastUserInputAt > sentAt) return;
-        if (current.promptReady) return; // 已回到 prompt（cd 已執行但失敗等），不要亂送
-        void api.terminalWrite(pane.id, "\r").catch(() => {});
-      }, 700);
-    })();
-    return "sent";
-  }
-
-  // 窗格路徑變化 → 終端機跟隨（開關開啟時）
-  $effect(() => {
-    const path = app.getActiveTab()?.path ?? "";
-    if (!path || path === lastSeenPanePath) return;
-    const first = lastSeenPanePath === "";
-    lastSeenPanePath = path;
-    if (first || !followPane || !app.shellPanelOpen) return;
-    if (sendCdToActiveTerminal(false) === "busy") pendingCdPath = path;
-  });
 
   // ---------- 終端機建立 ----------
   function hexDump(bytes: Uint8Array): string {
@@ -327,45 +220,8 @@
         callback(links.length ? links : undefined);
       },
     });
-    // Shell integration OSC：7/9;9 回報 cwd、133 prompt 標記
-    term.parser.registerOscHandler(7, (data) => {
-      try {
-        const url = new URL(data);
-        recordTerminalCwd(pane.id, decodeURIComponent(url.pathname));
-      } catch {
-        // 忽略無法解析的 OSC 7
-      }
-      return true;
-    });
-    term.parser.registerOscHandler(9, (data) => {
-      if (data.startsWith("9;")) recordTerminalCwd(pane.id, data.slice(2));
-      return true;
-    });
-    term.parser.registerOscHandler(133, (data) => {
-      const entry = meta(pane.id);
-      if (data.startsWith("B")) {
-        entry.promptReady = true;
-        entry.userDirty = false;
-        // 忙碌期間窗格已切換：回到 prompt 後補送 cd 到最新窗格路徑
-        if (pendingCdPath && app.shellFollowPane && activePane?.id === pane.id) {
-          pendingCdPath = "";
-          sendCdToActiveTerminal(false);
-        }
-      } else if (data.startsWith("A") || data.startsWith("C")) {
-        entry.promptReady = false;
-      }
-      return true;
-    });
     term.open(host);
     term.onData((data) => {
-      const entry = meta(pane.id);
-      entry.lastUserInputAt = Date.now();
-      if (data.includes("\r")) {
-        entry.promptReady = false;
-        entry.userDirty = false;
-      } else if (data.length === 1 && data >= " ") {
-        entry.userDirty = true;
-      }
       void api.terminalWrite(pane.id, data).catch(() => {});
     });
     term.onSelectionChange(() => {
@@ -500,7 +356,7 @@
     entry?.term.focus();
   }
 
-  async function newShellTab(profile?: ShellProfile | null) {
+  async function newShellTab(profile?: ShellProfile | null, cwdOverride?: string | null) {
     menuOpen = false;
     const chosen = profile ?? defaultProfile;
     const pane: TermPane = {
@@ -518,7 +374,7 @@
     };
     tabs = [...tabs, tab];
     activeTabId = tab.id;
-    await spawnShellPane(pane, app.getActiveTab()?.path ?? null);
+    await spawnShellPane(pane, cwdOverride ?? app.getActiveTab()?.path ?? null);
   }
 
   async function splitActivePane() {
@@ -537,7 +393,7 @@
         ? { ...item, panes: [...item.panes, pane], activePaneId: pane.id, splitRatio: 0.5 }
         : item
     );
-    await spawnShellPane(pane, meta(source.id).cwd ?? app.getActiveTab()?.path ?? null);
+    await spawnShellPane(pane, app.getActiveTab()?.path ?? null);
   }
 
   function markExited(sessionId: string) {
@@ -553,7 +409,6 @@
     void api.terminalKill(sessionId).catch(() => {});
     terminals.get(sessionId)?.term.dispose();
     terminals.delete(sessionId);
-    sessionMeta.delete(sessionId);
     pendingOutput.delete(sessionId);
     pendingExit.delete(sessionId);
     const { [sessionId]: _removed, ...rest } = serialUi;
@@ -795,8 +650,21 @@
     window.addEventListener("pointerup", onUp);
   }
 
+  // 右鍵「在終端機中開啟」：在 panel 新增分頁（預設 profile、cwd 為指定資料夾）並 focus
+  let lastOpenRequestSeq = 0;
   $effect(() => {
-    if (listenersReady && app.shellPanelOpen && tabs.length === 0 && !serialFormOpen) {
+    const request = app.shellOpenRequest;
+    if (!request || request.seq === lastOpenRequestSeq || !listenersReady) return;
+    lastOpenRequestSeq = request.seq;
+    void (async () => {
+      if (profiles.length === 0) await loadProfiles();
+      await newShellTab(null, request.dir);
+      if (app.shellOpenRequest?.seq === request.seq) app.shellOpenRequest = null;
+    })();
+  });
+
+  $effect(() => {
+    if (listenersReady && app.shellPanelOpen && tabs.length === 0 && !serialFormOpen && !app.shellOpenRequest) {
       void newShellTab();
     }
     if (app.shellPanelOpen && activeTabId) {
@@ -912,37 +780,6 @@
         </div>
       {/each}
     </div>
-
-    <button
-      type="button"
-      class="icon-btn"
-      class:active-btn={followPane}
-      aria-pressed={followPane}
-      title={activePane?.kind === "shell" && !integrationSupported
-        ? $t("shell.syncUnsupported")
-        : $t("shell.followPane")}
-      aria-label={$t("shell.followPane")}
-      onclick={() => {
-        const next = !followPane;
-        if (!next) pendingCdPath = "";
-        app.setShellFollowPane(next);
-        if (next && sendCdToActiveTerminal(false) === "busy") {
-          pendingCdPath = app.getActiveTab()?.path ?? "";
-        }
-      }}
-    >
-      <Icon name="link" size={14} />
-    </button>
-    <button
-      type="button"
-      class="icon-btn"
-      disabled={!activePane || activePane.kind !== "shell"}
-      title={$t("shell.cdToPane")}
-      aria-label={$t("shell.cdToPane")}
-      onclick={() => sendCdToActiveTerminal(true)}
-    >
-      <Icon name="folder" size={14} />
-    </button>
 
     <button
       type="button"
@@ -1569,11 +1406,6 @@
     padding: 2px;
     border-radius: 4px;
     cursor: pointer;
-  }
-
-  .icon-btn.active-btn {
-    color: var(--accent);
-    background: var(--bg-hover, rgba(127, 127, 127, 0.16));
   }
 
   .icon-btn:disabled {
