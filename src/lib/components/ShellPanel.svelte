@@ -72,7 +72,10 @@
   let formStopBits = $state(1);
   let formFlow = $state("none");
 
-  const terminals = new Map<string, { term: Terminal; fit: FitAddon; search: SearchAddon }>();
+  const terminals = new Map<
+    string,
+    { term: Terminal; fit: FitAddon; search: SearchAddon; lastCols: number; lastRows: number }
+  >();
   const sessionMeta = new Map<string, SessionMeta>();
   let seq = 0;
   let bodyEl = $state<HTMLDivElement | null>(null);
@@ -416,7 +419,7 @@
       event.preventDefault();
       void pasteInto(pane.id);
     });
-    terminals.set(pane.id, { term, fit, search });
+    terminals.set(pane.id, { term, fit, search, lastCols: 0, lastRows: 0 });
     const buffered = pendingOutput.get(pane.id);
     if (buffered) {
       pendingOutput.delete(pane.id);
@@ -447,6 +450,10 @@
       return;
     }
     entry.term.refresh(0, entry.term.rows - 1);
+    // 尺寸沒變就不送 resize：反覆 resize 會讓 PSReadLine 在未 focus 時重繪清掉 prompt
+    if (entry.lastCols === entry.term.cols && entry.lastRows === entry.term.rows) return;
+    entry.lastCols = entry.term.cols;
+    entry.lastRows = entry.term.rows;
     void api.terminalResize(sessionId, entry.term.cols, entry.term.rows).catch(() => {});
   }
 
