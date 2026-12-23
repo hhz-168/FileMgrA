@@ -150,6 +150,7 @@ fn has_hidden_attr(_meta: &std::fs::Metadata) -> bool {
 pub fn make_entry_with(
     path: &Path,
     file_type: Option<std::fs::FileType>,
+    cached_meta: Option<std::fs::Metadata>,
     fields: EntryFields,
 ) -> Option<DirEntryInfo> {
     let name = path.file_name()?.to_string_lossy().into_owned();
@@ -165,8 +166,13 @@ pub fn make_entry_with(
 
     let need_meta = is_symlink || fields.size || fields.modified || cfg!(windows);
     if need_meta {
+        // cached_meta 來自 DirEntry::metadata()：Windows 是 FindNextFile 已回傳的
+        // 資料，不需逐檔 stat（3 萬檔逐檔 symlink_metadata 實測約 2.9 秒）。
+        // 符號連結仍要追蹤目標，改用 fs::metadata。
         let meta = if is_symlink {
             std::fs::metadata(path).ok()
+        } else if cached_meta.is_some() {
+            cached_meta
         } else {
             std::fs::symlink_metadata(path).ok()
         };
@@ -222,7 +228,7 @@ pub fn make_entry_with(
 }
 
 pub fn make_entry(path: &Path) -> Option<DirEntryInfo> {
-    make_entry_with(path, None, EntryFields::all())
+    make_entry_with(path, None, None, EntryFields::all())
 }
 
 /// 驗證單一檔名／資料夾名稱（不可包含路徑分隔符與非法字元）

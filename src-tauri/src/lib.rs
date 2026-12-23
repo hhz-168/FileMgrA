@@ -34,6 +34,7 @@ pub fn run() {
             commands::shell_menu::show_windows_shell_menu,
             commands::compare::compare_files,
             commands::fs::list_dir,
+            commands::fs::perf_log,
             commands::fs::mkdir,
             commands::fs::create_file,
             commands::fs::rename,
