@@ -16,6 +16,7 @@ A cross-platform file manager (Windows / macOS / Linux) built with **Tauri 2 + R
 |---|---|
 | ![Multi-pane browsing](docs/filemgra-feature-1.png) | ![Quick preview](docs/filemgra-feature-2.png) |
 | ![Advanced search](docs/filemgra-feature-3.png) | ![Workspace snapshots](docs/filemgra-feature-4.png) |
+| ![Built-in terminal](docs/filemgra-feature-5.png) | |
 
 ## Features
 

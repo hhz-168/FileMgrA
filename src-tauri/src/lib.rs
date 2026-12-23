@@ -66,6 +66,7 @@ pub fn run() {
             commands::watcher::unwatch_dir,
             config::load_settings,
             config::save_settings,
+            config::load_demo_scene,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
