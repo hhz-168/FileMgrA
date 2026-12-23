@@ -177,7 +177,8 @@
     const term = new Terminal({
       cursorBlink: true,
       fontSize: app.shellFontSize,
-      fontFamily: "Cascadia Mono, Consolas, Menlo, monospace",
+      fontFamily: "Cascadia Mono, Consolas, Menlo, DejaVu Sans Mono, Noto Sans Mono, Liberation Mono, Ubuntu Mono, monospace",
+      lineHeight: 1,
       scrollback: 5000,
       theme: {
         background: "#1e1e1e",

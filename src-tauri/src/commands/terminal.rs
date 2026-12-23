@@ -134,6 +134,12 @@ impl SerialLog {
 }
 
 /// 讀取迴圈：累積到 16KB 或 8ms 就送出一批，避免逐 byte 發事件。
+/// 讀取與送出分兩個執行緒：PTY reader 是 blocking read，沒有 timeout，
+/// 若在同一個迴圈裡靠「下一次 read 時檢查 elapsed」決定 flush，
+/// 快速 shell（如 Linux bash）在 8ms 內送完 prompt 後安靜下來，
+/// prompt 就會卡在 pending 裡直到下一次輸出——畫面看起來像游標跑到下一行
+/// （Enter 的換行先送出、新 prompt 還沒送）。送出執行緒用 recv_timeout
+/// 保證串流安靜 8ms 後一定 flush。
 fn spawn_reader<R: Read + Send + 'static>(app: AppHandle, id: String, reader: R) {
     spawn_reader_with_log(app, id, reader, None);
 }
@@ -144,35 +150,50 @@ fn spawn_reader_with_log<R: Read + Send + 'static>(
     mut reader: R,
     log: Option<Arc<Mutex<Option<SerialLog>>>>,
 ) {
+    let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
     std::thread::spawn(move || {
         let mut buf = [0u8; 8192];
-        let mut pending: Vec<u8> = Vec::new();
-        let mut last_flush = Instant::now();
         loop {
             match reader.read(&mut buf) {
                 Ok(0) => break,
                 Ok(n) => {
+                    if tx.send(buf[..n].to_vec()).is_err() {
+                        break;
+                    }
+                }
+                // Serial reader 有設 read timeout：逾時不是結束，繼續等資料
+                Err(err) if err.kind() == std::io::ErrorKind::TimedOut => continue,
+                Err(_) => break,
+            }
+        }
+    });
+    std::thread::spawn(move || {
+        let mut pending: Vec<u8> = Vec::new();
+        let mut last_flush = Instant::now();
+        loop {
+            match rx.recv_timeout(Duration::from_millis(8)) {
+                Ok(chunk) => {
                     if let Some(log) = &log {
                         if let Ok(mut guard) = log.lock() {
                             if let Some(state) = guard.as_mut() {
-                                state.write_chunk(&buf[..n]);
+                                state.write_chunk(&chunk);
                             }
                         }
                     }
-                    pending.extend_from_slice(&buf[..n]);
+                    pending.extend_from_slice(&chunk);
                     if pending.len() >= 16 * 1024 || last_flush.elapsed() >= Duration::from_millis(8)
                     {
                         flush(&app, &id, &mut pending);
                         last_flush = Instant::now();
                     }
                 }
-                Err(err) if err.kind() == std::io::ErrorKind::TimedOut => {
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
                     if !pending.is_empty() {
                         flush(&app, &id, &mut pending);
                         last_flush = Instant::now();
                     }
                 }
-                Err(_) => break,
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
             }
         }
         if !pending.is_empty() {
