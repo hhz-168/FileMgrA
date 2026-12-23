@@ -222,18 +222,7 @@
     <p class="hint">{$t("dialog.settingsThemeHint")}</p>
   </section>
 
-  <section class="section">
-    <h3>{$t("dialog.settingsEffects")}</h3>
-    <label class="check-row">
-      <input
-        type="checkbox"
-        checked={app.visualEffects}
-        onchange={(event) => app.setVisualEffects((event.currentTarget as HTMLInputElement).checked)}
-      />
-      <span>{$t("dialog.settingsVisualEffects")}</span>
-    </label>
-    <p class="hint">{$t("dialog.settingsVisualEffectsHint")}</p>
-  </section>
+  <!-- Visual effects toggle hidden for now (performance first); code kept in app state/CSS/i18n. -->
 
   <section class="section">
     <h3>{$t("dialog.settingsLanguage")}</h3>

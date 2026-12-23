@@ -590,7 +590,8 @@ class AppState {
     if (typeof saved.theme === "string" && THEME_IDS.includes(saved.theme as ThemeId)) {
       this.theme = saved.theme as ThemeId;
     }
-    this.visualEffects = saved.visualEffects === true;
+    // Visual effects toggle is hidden; always default off (ignore any saved true).
+    this.visualEffects = false;
     this.applyTheme();
     this.applyVisualEffects();
     this.watchSystemTheme();
