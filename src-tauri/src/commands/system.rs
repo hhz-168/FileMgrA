@@ -31,7 +31,13 @@ pub fn get_system_dirs(app: AppHandle) -> AppResult<SystemDirs> {
 }
 
 #[tauri::command]
-pub fn list_drives() -> Vec<DriveInfo> {
+pub async fn list_drives() -> Vec<DriveInfo> {
+    tauri::async_runtime::spawn_blocking(list_drives_blocking)
+        .await
+        .unwrap_or_default()
+}
+
+fn list_drives_blocking() -> Vec<DriveInfo> {
     let Ok(disks) = Disks::new_with_refreshed_list() else {
         return Vec::new();
     };

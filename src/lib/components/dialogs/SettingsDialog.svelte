@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { getVersion } from "@tauri-apps/api/app";
   import { openUrl } from "@tauri-apps/plugin-opener";
   import { t } from "svelte-i18n";
   import { SUPPORTED_LOCALES } from "$lib/i18n";
@@ -125,7 +126,9 @@
     },
   ];
 
-  const CURRENT_VERSION = "0.2.2";
+  // Single source of truth: tauri.conf.json version (bumped at release).
+  let currentVersion = $state("");
+  void getVersion().then((v) => (currentVersion = v)).catch(() => {});
   const RELEASES_URL = "https://github.com/hhz-168/FileMgrA/releases";
   const LATEST_RELEASE_API = "https://api.github.com/repos/hhz-168/FileMgrA/releases/latest";
 
@@ -179,7 +182,7 @@
         updateStatus = { kind: "error" };
         return;
       }
-      if (compareVersions(tag, CURRENT_VERSION) > 0) {
+      if (compareVersions(tag, currentVersion) > 0) {
         updateStatus = {
           kind: "available",
           version: tag,
@@ -257,7 +260,7 @@
       <dt>{$t("dialog.settingsVersion")}</dt>
       <dd class="version-cell">
         <div class="version-row">
-          <span>{CURRENT_VERSION}</span>
+          <span>{currentVersion}</span>
           <button
             type="button"
             class="link-btn"
