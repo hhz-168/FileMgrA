@@ -574,6 +574,7 @@ class AppState {
   private undoing = false;
   private entriesCache = new WeakMap<object, Map<string, DirEntryInfo[]>>();
   private searchCache = new WeakMap<object, Map<string, DirEntryInfo[]>>();
+  private listingInFlight = new Map<string, Promise<DirListing>>();
   watchedPaths = new Set<string>();
   private unlisteners: UnlistenFn[] = [];
   private saveTimer: ReturnType<typeof setTimeout> | null = null;
@@ -1119,7 +1120,19 @@ class AppState {
   }
 
   private requestListing(target: string, isNet: boolean): Promise<DirListing> {
-    const request = api.listDir(target, this.neededFields());
+    // 同路徑多窗格/多分頁同時載入（watcher 重載、啟動還原）共用一次
+    // list_dir：3 萬檔目錄每次 fetch 含 4.5MB IPC，重複 fetch 是純浪費。
+    const fields = this.neededFields();
+    const key = `${target}|${fields.size ? 1 : 0}${fields.modified ? 1 : 0}`;
+    let request = this.listingInFlight.get(key);
+    if (!request) {
+      request = api.listDir(target, fields).finally(() => {
+        if (this.listingInFlight.get(key) === request) {
+          this.listingInFlight.delete(key);
+        }
+      });
+      this.listingInFlight.set(key, request);
+    }
     return isNet
       ? withTimeout(request, NETWORK_LOAD_TIMEOUT_MS, () => ({
           code: "NETWORK_OFFLINE",
