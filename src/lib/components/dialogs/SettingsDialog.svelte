@@ -194,7 +194,7 @@
   }
 </script>
 
-<Modal title={$t("dialog.settingsTitle")} onClose={() => app.closeDialog()} width="500px" blur={false}>
+<Modal title={$t("dialog.settingsTitle")} onClose={() => app.closeDialog()} width="500px">
   <section class="section">
     <h3>{$t("dialog.settingsTheme")}</h3>
     <div class="theme-grid" role="radiogroup" aria-label={$t("dialog.settingsTheme")}>
@@ -220,6 +220,19 @@
       {/each}
     </div>
     <p class="hint">{$t("dialog.settingsThemeHint")}</p>
+  </section>
+
+  <section class="section">
+    <h3>{$t("dialog.settingsEffects")}</h3>
+    <label class="check-row">
+      <input
+        type="checkbox"
+        checked={app.visualEffects}
+        onchange={(event) => app.setVisualEffects((event.currentTarget as HTMLInputElement).checked)}
+      />
+      <span>{$t("dialog.settingsVisualEffects")}</span>
+    </label>
+    <p class="hint">{$t("dialog.settingsVisualEffectsHint")}</p>
   </section>
 
   <section class="section">

@@ -388,6 +388,9 @@
     "compareA": "檔案 A",
     "compareB": "檔案 B",
     "settingsPreview": "檢視器",
+    "settingsEffects": "視覺特效",
+    "settingsVisualEffects": "啟用模糊特效（毛玻璃背景、圖示光暈）",
+    "settingsVisualEffectsHint": "預設關閉，效能速度優先；開啟後對話框背景會模糊、部分主題圖示帶光暈，低效能裝置可能變卡",
     "settingsAutoPreview": "選取檔案時自動顯示預覽浮窗",
     "settingsAutoPreviewHint": "支援圖片與常見文字檔；浮窗會出現在所選窗格的另一側"
   },

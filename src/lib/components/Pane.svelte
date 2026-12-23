@@ -861,6 +861,10 @@
     display: flex;
     align-items: center;
     justify-content: center;
+    background: color-mix(in srgb, var(--bg-panel) 88%, transparent);
+  }
+
+  :global(:root[data-effects="on"]) .loading-overlay {
     background: color-mix(in srgb, var(--bg-panel) 72%, transparent);
     backdrop-filter: blur(1.5px);
   }

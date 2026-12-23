@@ -489,6 +489,8 @@ class AppState {
   visibleColumns = $state<ColumnKey[]>(["name", "size", "modified"]);
   columnWidths = $state<ColumnWidths>({ ...DEFAULT_COLUMN_WIDTHS });
   autoPreview = $state(true);
+  /** 視覺特效（毛玻璃模糊／圖示光暈等）：預設關，效能優先 */
+  visualEffects = $state(false);
   /// 浮動預覽面板大小；height 為 null 時佔滿可用高度
   previewPanelSize = $state<{ width: number; height: number | null }>({ width: 380, height: null });
   layoutSizing = $state<Record<string, LayoutSizing>>({});
@@ -588,7 +590,9 @@ class AppState {
     if (typeof saved.theme === "string" && THEME_IDS.includes(saved.theme as ThemeId)) {
       this.theme = saved.theme as ThemeId;
     }
+    this.visualEffects = saved.visualEffects === true;
     this.applyTheme();
+    this.applyVisualEffects();
     this.watchSystemTheme();
     if (typeof saved.sidebarOpen === "boolean") this.sidebarOpen = saved.sidebarOpen;
     if (typeof saved.sidebarWidth === "number") {
@@ -2447,6 +2451,17 @@ class AppState {
     this.saveSoon();
   }
 
+  applyVisualEffects() {
+    if (typeof document === "undefined") return;
+    document.documentElement.dataset.effects = this.visualEffects ? "on" : "off";
+  }
+
+  setVisualEffects(enabled: boolean) {
+    this.visualEffects = enabled;
+    this.applyVisualEffects();
+    this.saveSoon();
+  }
+
   toggleShowHidden() {
     this.showHidden = !this.showHidden;
     this.saveSoon();
@@ -3724,6 +3739,7 @@ class AppState {
       visibleColumns: this.visibleColumns,
       columnWidths: this.columnWidths,
       autoPreview: this.autoPreview,
+      visualEffects: this.visualEffects,
       previewPanelSize: this.previewPanelSize,
       layoutSizing: this.layoutSizing,
       openWithDefaults: this.openWithDefaults,

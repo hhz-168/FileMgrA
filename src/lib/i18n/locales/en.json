@@ -388,6 +388,9 @@
     "compareA": "File A",
     "compareB": "File B",
     "settingsPreview": "Previewer",
+    "settingsEffects": "Visual effects",
+    "settingsVisualEffects": "Enable blur effects (frosted-glass backgrounds, icon glow)",
+    "settingsVisualEffectsHint": "Off by default for performance; when on, dialog backgrounds blur and some themes add icon glow, which may lag on slower devices",
     "settingsAutoPreview": "Show floating preview when a file is selected",
     "settingsAutoPreviewHint": "Supports images and common text files; appears on the opposite side of the selected pane"
   },
