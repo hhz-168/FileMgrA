@@ -81,6 +81,7 @@ pub fn run() {
             commands::terminal::terminal_kill,
             config::load_settings,
             config::save_settings,
+            config::load_demo_scene,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

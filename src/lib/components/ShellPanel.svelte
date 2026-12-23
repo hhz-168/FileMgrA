@@ -69,6 +69,7 @@
     { term: Terminal; fit: FitAddon; search: SearchAddon; lastCols: number; lastRows: number }
   >();
   let seq = 0;
+  let demoCommandSent = false;
   let bodyEl = $state<HTMLDivElement | null>(null);
   const unlisteners: UnlistenFn[] = [];
   let listenersReady = $state(false);
@@ -349,6 +350,18 @@
           item.id === pane.id ? { ...item, title: label } : item
         ),
       }));
+      // Demo mode (FILEMGRA_DEMO_DIR + demo.json): run the scene command
+      // once in the first shell, for screenshots.
+      if (!demoCommandSent) {
+        demoCommandSent = true;
+        const scene = await api.loadDemoScene().catch(() => null);
+        if (scene?.terminalCommand) {
+          const cmd = scene.terminalCommand;
+          setTimeout(() => {
+            void api.terminalWrite(pane.id, cmd + String.fromCharCode(13)).catch(() => {});
+          }, 900);
+        }
+      }
     } catch (err) {
       entry?.term.writeln(`\r\n\x1b[31m${toAppError(err).message}\x1b[0m`);
       markExited(pane.id);

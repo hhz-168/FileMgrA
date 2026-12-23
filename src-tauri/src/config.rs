@@ -5,7 +5,22 @@ use std::fs;
 use std::path::PathBuf;
 use tauri::{AppHandle, Manager};
 
+/// Demo/mock injection point: when FILEMGRA_DEMO_DIR is set, all config
+/// (settings.json, network.json, ...) is read/written inside that directory
+/// instead of the real user config dir, so screenshots/tests never touch
+/// real settings. An optional demo.json in that dir describes the scene
+/// (see load_demo_scene). Normal mode is unchanged when unset.
+pub fn demo_dir() -> Option<PathBuf> {
+    std::env::var_os("FILEMGRA_DEMO_DIR")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+}
+
 pub fn config_dir(app: &AppHandle) -> AppResult<PathBuf> {
+    if let Some(dir) = demo_dir() {
+        fs::create_dir_all(&dir).map_err(|err| AppError::from_io(&err, Some(&dir)))?;
+        return Ok(dir);
+    }
     let dir = app
         .path()
         .app_config_dir()
@@ -62,4 +77,32 @@ pub fn load_settings(app: AppHandle) -> serde_json::Value {
 #[tauri::command]
 pub fn save_settings(app: AppHandle, settings: serde_json::Value) -> AppResult<()> {
     write_json(&app, "settings.json", &settings)
+}
+
+/// Scene description for demo mode (demo.json in FILEMGRA_DEMO_DIR), e.g.
+/// { "terminalCommand": "ipconfig" }. Null outside demo mode.
+#[tauri::command]
+pub fn load_demo_scene() -> serde_json::Value {
+    let Some(dir) = demo_dir() else {
+        return serde_json::Value::Null;
+    };
+    let Ok(content) = fs::read_to_string(dir.join("demo.json")) else {
+        return serde_json::Value::Null;
+    };
+    serde_json::from_str(&content).unwrap_or(serde_json::Value::Null)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn demo_dir_unset_by_default() {
+        // Only assert the empty-filter logic via a scoped var set.
+        unsafe { std::env::set_var("FILEMGRA_DEMO_DIR", "") };
+        assert!(demo_dir().is_none());
+        unsafe { std::env::set_var("FILEMGRA_DEMO_DIR", "/tmp/filemgra-demo-test") };
+        assert_eq!(demo_dir(), Some(PathBuf::from("/tmp/filemgra-demo-test")));
+        unsafe { std::env::remove_var("FILEMGRA_DEMO_DIR") };
+    }
 }

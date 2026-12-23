@@ -155,6 +155,8 @@ export const api = {
   loadSettings: () => invoke<Record<string, unknown>>("load_settings"),
   saveSettings: (settings: Record<string, unknown>) =>
     invoke<void>("save_settings", { settings }),
+  loadDemoScene: () =>
+    invoke<{ terminalCommand?: string } | null>("load_demo_scene"),
 };
 
 export function toAppError(err: unknown): AppError {
