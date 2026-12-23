@@ -50,16 +50,63 @@ fn unc_share_parent(path: &Path) -> Option<String> {
     Some(format!("\\\\{}", host))
 }
 
+/// 前端效能埋點：僅在 FILEMGRA_PERF 設定時輸出到 stderr，平時零成本。
 #[tauri::command]
-pub async fn list_dir(path: String, fields: Option<ListFields>) -> AppResult<DirListing> {
+pub fn perf_log(msg: String) {
+    if std::env::var_os("FILEMGRA_PERF").is_some() {
+        eprintln!("[perf] {msg}");
+    }
+}
+
+/// list_dir 的精簡 IPC 格式：entry 以 tuple 傳輸
+/// [name, flags(bit0=isDir, bit1=isSymlink, bit2=isHidden), size, modified]，
+/// path 由前端以 listing.path + name 重組、extension 由 name 推導。
+/// 3 萬檔時 JSON 約 4.5MB → 1.4MB，序列化/傳輸/parse 都明顯變快。
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompactListing {
+    path: String,
+    parent: Option<String>,
+    entries: Vec<(String, u8, u64, Option<u64>)>,
+    truncated: bool,
+}
+
+impl From<DirListing> for CompactListing {
+    fn from(listing: DirListing) -> Self {
+        Self {
+            path: listing.path,
+            parent: listing.parent,
+            truncated: listing.truncated,
+            entries: listing
+                .entries
+                .into_iter()
+                .map(|entry| {
+                    let flags = (entry.is_dir as u8)
+                        | ((entry.is_symlink as u8) << 1)
+                        | ((entry.is_hidden as u8) << 2);
+                    (entry.name, flags, entry.size, entry.modified)
+                })
+                .collect(),
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn list_dir(
+    path: String,
+    fields: Option<ListFields>,
+) -> AppResult<CompactListing> {
     if crate::commands::sftp::is_sftp_path(&path) {
-        return crate::commands::sftp::list_dir(&path, fields).await;
+        return crate::commands::sftp::list_dir(&path, fields)
+            .await
+            .map(CompactListing::from);
     }
     // 放到背景執行緒：中斷的 SMB/UNC 路徑可能讓 read_dir / NetShareEnum 阻塞數十秒，
     // 不可佔用 Tauri 主執行緒或 async 執行緒，否則整個視窗會停住。
     tauri::async_runtime::spawn_blocking(move || list_dir_blocking(path, fields))
         .await
         .map_err(|err| AppError::new("TASK_ERROR", err.to_string()))?
+        .map(CompactListing::from)
 }
 
 fn list_dir_blocking(path: String, fields: Option<ListFields>) -> AppResult<DirListing> {
@@ -99,6 +146,7 @@ fn list_dir_blocking(path: String, fields: Option<ListFields>) -> AppResult<DirL
         modified: wanted.modified,
     };
 
+    let perf_t0 = Instant::now();
     let mut entries: Vec<DirEntryInfo> = Vec::new();
     let mut truncated = false;
     for entry in read_dir.flatten() {
@@ -107,12 +155,22 @@ fn list_dir_blocking(path: String, fields: Option<ListFields>) -> AppResult<DirL
             break;
         }
         let file_type = entry.file_type().ok();
-        if let Some(info) = make_entry_with(&entry.path(), file_type, entry_fields) {
+        let cached_meta = entry.metadata().ok();
+        if let Some(info) =
+            make_entry_with(&entry.path(), file_type, cached_meta, entry_fields)
+        {
             entries.push(info);
         }
     }
 
-    entries.sort_by_cached_key(|entry| (!entry.is_dir, entry.name.to_lowercase()));
+    if std::env::var_os("FILEMGRA_PERF").is_some() {
+        eprintln!(
+            "[perf] list_dir {} entries={} enum+meta={:?}",
+            path,
+            entries.len(),
+            perf_t0.elapsed()
+        );
+    }
 
     #[cfg(windows)]
     let parent = dir

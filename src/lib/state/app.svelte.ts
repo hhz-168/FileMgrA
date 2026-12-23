@@ -5,6 +5,7 @@ import { locale, t as tStore } from "svelte-i18n";
 import { get } from "svelte/store";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { api, toAppError } from "$lib/api";
+import { DirListingData } from "$lib/types";
 import {
   SUPPORTED_LOCALES,
   ensureLocaleLoaded,
@@ -912,7 +913,7 @@ class AppState {
         // 沿用既有磁碟清單
       }
       if (seq !== tab.loadSeq) return false;
-      const listing: DirListing = {
+      const listing: DirListing = new DirListingData({
         path: COMPUTER_PATH,
         parent: null,
         entries: [...drives]
@@ -928,7 +929,7 @@ class AppState {
             extension: null,
           })),
         truncated: false,
-      };
+      });
       this.commitListing(tab, listing, opts);
       return true;
     }
@@ -962,6 +963,7 @@ class AppState {
       tab.pendingNetworkPath = isNet ? target : null;
       if (!opts.silent) tab.pendingPath = target;
     }
+    const perfT0 = performance.now();
     try {
       let listing: DirListing;
       try {
@@ -1003,7 +1005,15 @@ class AppState {
       tab.pendingNetworkPath = null;
       tab.pendingPath = null;
       if (isNet) this.markNetworkReachable(listing.path);
+      const perfT1 = performance.now();
       this.commitListing(tab, listing, opts);
+      if (listing.entries.length > 1000) {
+        void api.perfLog(
+          "loadTab " + target + " entries=" + listing.entries.length +
+            " fetch=" + Math.round(perfT1 - perfT0) + "ms commit=" +
+            Math.round(performance.now() - perfT1) + "ms"
+        );
+      }
       return true;
     } catch (err) {
       if (seq !== tab.loadSeq) return false;
@@ -1200,6 +1210,7 @@ class AppState {
     let cache = this.entriesCache.get(listing);
     const hit = cache?.get(key);
     if (hit) return hit;
+    const perfT0 = performance.now();
     let entries = listing.entries;
     if (!this.showHidden) entries = entries.filter((entry) => !entry.isHidden);
     if (query) {
@@ -1210,6 +1221,12 @@ class AppState {
     if (isDriveList(tab) && tab.sortKey === "name") {
       const factor = tab.sortDir === "asc" ? 1 : -1;
       result = [...result].sort((a, b) => a.path.localeCompare(b.path) * factor);
+    }
+    if (listing.entries.length > 1000) {
+      void api.perfLog(
+        "getEntries entries=" + listing.entries.length + " filter+sort=" +
+          Math.round(performance.now() - perfT0) + "ms"
+      );
     }
     if (!cache) {
       cache = new Map();

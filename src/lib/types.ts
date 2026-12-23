@@ -22,6 +22,22 @@ export type DirListing = {
   truncated: boolean;
 };
 
+// listing 用 class 包裝：Svelte $state 深層 proxy 只代理 plain object/array，
+// class instance 原樣保留，3 萬筆 entries 不會逐欄建立 reactive source。
+// listing 本身不可變（重載換新物件），不需要深層響應。
+export class DirListingData implements DirListing {
+  path: string;
+  parent: string | null;
+  entries: DirEntryInfo[];
+  truncated: boolean;
+  constructor(listing: DirListing) {
+    this.path = listing.path;
+    this.parent = listing.parent;
+    this.entries = listing.entries;
+    this.truncated = listing.truncated;
+  }
+}
+
 export type SystemDirs = {
   home: string;
   desktop: string | null;
