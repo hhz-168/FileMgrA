@@ -194,7 +194,7 @@
   }
 </script>
 
-<Modal title={$t("dialog.settingsTitle")} onClose={() => app.closeDialog()} width="500px" blur={false}>
+<Modal title={$t("dialog.settingsTitle")} onClose={() => app.closeDialog()} width="500px">
   <section class="section">
     <h3>{$t("dialog.settingsTheme")}</h3>
     <div class="theme-grid" role="radiogroup" aria-label={$t("dialog.settingsTheme")}>
@@ -221,6 +221,8 @@
     </div>
     <p class="hint">{$t("dialog.settingsThemeHint")}</p>
   </section>
+
+  <!-- Visual effects toggle hidden for now (performance first); code kept in app state/CSS/i18n. -->
 
   <section class="section">
     <h3>{$t("dialog.settingsLanguage")}</h3>

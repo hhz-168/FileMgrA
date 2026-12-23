@@ -7,6 +7,7 @@
   import Icon from "$lib/components/Icon.svelte";
   import PaneGrid from "$lib/components/PaneGrid.svelte";
   import ProgressPanel from "$lib/components/ProgressPanel.svelte";
+  import ShellPanel from "$lib/components/ShellPanel.svelte";
   import Sidebar from "$lib/components/Sidebar.svelte";
   import SidebarRail from "$lib/components/SidebarRail.svelte";
   import StatusBar from "$lib/components/StatusBar.svelte";
@@ -40,6 +41,12 @@
 
   function handleGlobalKeydown(event: KeyboardEvent) {
     if (app.dialog) return;
+    // Ctrl+` 開關 shell panel（VS Code 式；焦點在終端機內也要能關）
+    if ((event.ctrlKey || event.metaKey) && event.key === "`") {
+      event.preventDefault();
+      app.toggleShellPanel();
+      return;
+    }
     if (event.key === "Escape") {
       if (app.contextMenu) {
         app.closeContextMenu();
@@ -219,6 +226,7 @@
       {/if}
       <PaneGrid />
     </div>
+    <ShellPanel />
     <StatusBar />
     <ContextMenu />
     <Dialogs />

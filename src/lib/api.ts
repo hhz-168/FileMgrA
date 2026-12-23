@@ -24,6 +24,26 @@ import type {
   SystemDirs,
 } from "./types";
 
+export interface SerialPortInfo {
+  name: string;
+  description: string;
+}
+
+export interface ShellProfile {
+  id: string;
+  label: string;
+  canElevate: boolean;
+}
+
+export interface SerialOptions {
+  port: string;
+  baudRate: number;
+  dataBits: number;
+  parity: string;
+  stopBits: number;
+  flowControl: string;
+}
+
 export const api = {
   homeDir: () => invoke<string>("home_dir"),
   getSystemDirs: () => invoke<SystemDirs>("get_system_dirs"),
@@ -96,7 +116,6 @@ export const api = {
   deleteLauncher: (id: string) => invoke<void>("delete_launcher", { id }),
   openWithLauncher: (launcherId: string, paths: string[]) =>
     invoke<void>("open_with_launcher", { launcherId, paths }),
-  openInTerminal: (dir: string) => invoke<void>("open_in_terminal", { dir }),
   openDefault: (path: string) => invoke<void>("open_default", { path }),
   printFile: (path: string) => invoke<void>("print_file", { path }),
   revealInFileManager: (path: string) => invoke<void>("reveal_in_file_manager", { path }),
@@ -142,6 +161,32 @@ export const api = {
 
   watchDir: (path: string) => invoke<void>("watch_dir", { path }),
   unwatchDir: (path: string) => invoke<void>("unwatch_dir", { path }),
+
+  terminalListShellProfiles: () => invoke<ShellProfile[]>("terminal_list_shell_profiles"),
+  terminalSpawnShell: (
+    id: string,
+    profileId: string | null,
+    cwd: string | null,
+    cols: number,
+    rows: number
+  ) => invoke<string>("terminal_spawn_shell", { id, profileId, cwd, cols, rows }),
+  terminalOpenElevated: (profileId: string, cwd: string | null) =>
+    invoke<void>("terminal_open_elevated", { profileId, cwd }),
+  terminalListSerialPorts: () => invoke<SerialPortInfo[]>("terminal_list_serial_ports"),
+  terminalSpawnSerial: (id: string, options: SerialOptions) =>
+    invoke<void>("terminal_spawn_serial", { id, ...options }),
+  terminalSerialSetLog: (id: string, path: string | null, timestamps: boolean) =>
+    invoke<void>("terminal_serial_set_log", { id, path, timestamps }),
+  terminalSerialSetControl: (id: string, dtr: boolean | null, rts: boolean | null) =>
+    invoke<void>("terminal_serial_set_control", { id, dtr, rts }),
+  terminalSerialSendFile: (id: string, path: string) =>
+    invoke<void>("terminal_serial_send_file", { id, path }),
+  terminalSerialCancelSend: (id: string) =>
+    invoke<void>("terminal_serial_cancel_send", { id }),
+  terminalWrite: (id: string, data: string) => invoke<void>("terminal_write", { id, data }),
+  terminalResize: (id: string, cols: number, rows: number) =>
+    invoke<void>("terminal_resize", { id, cols, rows }),
+  terminalKill: (id: string) => invoke<void>("terminal_kill", { id }),
 
   loadSettings: () => invoke<Record<string, unknown>>("load_settings"),
   saveSettings: (settings: Record<string, unknown>) =>

@@ -475,6 +475,28 @@ type LoadOpts = {
   keepSelection?: boolean;
 };
 
+function sameListing(a: DirListing, b: DirListing): boolean {
+  if (a.path !== b.path || a.parent !== b.parent || a.truncated !== b.truncated) return false;
+  if (a.entries.length !== b.entries.length) return false;
+  for (let i = 0; i < a.entries.length; i++) {
+    const x = a.entries[i];
+    const y = b.entries[i];
+    if (
+      x.path !== y.path ||
+      x.name !== y.name ||
+      x.isDir !== y.isDir ||
+      x.isSymlink !== y.isSymlink ||
+      x.isHidden !== y.isHidden ||
+      x.size !== y.size ||
+      x.modified !== y.modified ||
+      x.extension !== y.extension
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 class AppState {
   ready = $state(false);
   locale = $state("zh-TW");
@@ -490,6 +512,8 @@ class AppState {
   visibleColumns = $state<ColumnKey[]>(["name", "size", "modified"]);
   columnWidths = $state<ColumnWidths>({ ...DEFAULT_COLUMN_WIDTHS });
   autoPreview = $state(true);
+  /** 視覺特效（毛玻璃模糊／圖示光暈等）：預設關，效能優先 */
+  visualEffects = $state(false);
   /// 浮動預覽面板大小；height 為 null 時佔滿可用高度
   previewPanelSize = $state<{ width: number; height: number | null }>({ width: 380, height: null });
   layoutSizing = $state<Record<string, LayoutSizing>>({});
@@ -511,6 +535,16 @@ class AppState {
   drives = $state<DriveInfo[]>([]);
   launchers = $state<Launcher[]>([]);
   snapshots = $state<WorkspaceSnapshot[]>([]);
+  shellPanelOpen = $state(false);
+  shellPanelHeight = $state(280);
+  /** 終端機預設 shell profile id（null = 後端偵測的第一個） */
+  shellDefaultProfile = $state<string | null>(null);
+  /** 終端機選取自動複製（PuTTY 式，預設開） */
+  shellCopyOnSelect = $state(true);
+  shellFontSize = $state(13);
+  /** 右鍵「在終端機中開啟」請求：ShellPanel 監聽後在 panel 新增分頁 */
+  shellOpenRequest = $state<{ dir: string; seq: number } | null>(null);
+  private shellOpenSeq = 0;
   networkLocations = $state<NetworkLocation[]>([]);
   mountedNetworks = $state<Record<string, string>>({});
   networkStatus = $state<Record<string, NetworkStatus>>({});
@@ -580,7 +614,10 @@ class AppState {
     if (typeof saved.theme === "string" && THEME_IDS.includes(saved.theme as ThemeId)) {
       this.theme = saved.theme as ThemeId;
     }
+    // Visual effects toggle is hidden; always default off (ignore any saved true).
+    this.visualEffects = false;
     this.applyTheme();
+    this.applyVisualEffects();
     this.watchSystemTheme();
     if (typeof saved.sidebarOpen === "boolean") this.sidebarOpen = saved.sidebarOpen;
     if (typeof saved.sidebarWidth === "number") {
@@ -668,6 +705,19 @@ class AppState {
     if (!home) home = "/";
 
     this.snapshots = normalizeSnapshots(saved.snapshots);
+    if (typeof saved.shellPanelOpen === "boolean") this.shellPanelOpen = saved.shellPanelOpen;
+    if (typeof saved.shellPanelHeight === "number" && Number.isFinite(saved.shellPanelHeight)) {
+      this.shellPanelHeight = Math.max(120, Math.min(900, Math.round(saved.shellPanelHeight)));
+    }
+    if (typeof saved.shellDefaultProfile === "string" && saved.shellDefaultProfile) {
+      this.shellDefaultProfile = saved.shellDefaultProfile;
+    }
+    if (typeof saved.shellCopyOnSelect === "boolean") {
+      this.shellCopyOnSelect = saved.shellCopyOnSelect;
+    }
+    if (typeof saved.shellFontSize === "number" && Number.isFinite(saved.shellFontSize)) {
+      this.shellFontSize = Math.max(8, Math.min(32, Math.round(saved.shellFontSize)));
+    }
     this.panes = this.buildPanes(normalizeSnapshotPanes(saved.panes), savedPaths, home);
     const visibleCount = layoutCount(this.layout);
     const savedActivePane =
@@ -1037,6 +1087,13 @@ class AppState {
 
   /// 套用已載入的清單：更新路徑、選取、歷史與側邊欄監控
   private commitListing(tab: PaneTab, listing: DirListing, opts: LoadOpts) {
+    // 靜默重載（watcher）若內容沒變，保留舊 listing 物件：
+    // 換新物件會讓 entry identity 全變，連帶預覽 effect 反覆重跑（一直重整）。
+    if (opts.silent && tab.listing && sameListing(tab.listing, listing)) {
+      tab.loading = false;
+      tab.pendingPath = null;
+      return;
+    }
     tab.listing = listing;
     tab.path = listing.path;
     tab.address = listing.path;
@@ -1487,12 +1544,8 @@ class AppState {
     }
   }
 
-  async openInTerminal(dir: string) {
-    try {
-      await api.openInTerminal(dir);
-    } catch (err) {
-      this.errorToast(err);
-    }
+  openInTerminal(dir: string) {
+    this.openInTerminalPanel(dir);
   }
 
   async reveal(path: string) {
@@ -2458,9 +2511,59 @@ class AppState {
     this.saveSoon();
   }
 
+  applyVisualEffects() {
+    if (typeof document === "undefined") return;
+    document.documentElement.dataset.effects = this.visualEffects ? "on" : "off";
+  }
+
+  setVisualEffects(enabled: boolean) {
+    this.visualEffects = enabled;
+    this.applyVisualEffects();
+    this.saveSoon();
+  }
+
   toggleShowHidden() {
     this.showHidden = !this.showHidden;
     this.saveSoon();
+  }
+
+  setShellPanelOpen(open: boolean) {
+    this.shellPanelOpen = open;
+    this.saveSoon();
+  }
+
+  toggleShellPanel() {
+    this.setShellPanelOpen(!this.shellPanelOpen);
+  }
+
+  setShellPanelHeight(height: number, persist = true) {
+    this.shellPanelHeight = Math.max(120, Math.min(900, Math.round(height)));
+    if (persist) this.saveSoon();
+  }
+
+  setShellDefaultProfile(profileId: string | null) {
+    this.shellDefaultProfile = profileId;
+    this.saveSoon();
+  }
+
+  setShellCopyOnSelect(enabled: boolean) {
+    this.shellCopyOnSelect = enabled;
+    this.saveSoon();
+  }
+
+  setShellFontSize(size: number) {
+    this.shellFontSize = Math.max(8, Math.min(32, Math.round(size)));
+    this.saveSoon();
+  }
+
+  /** 在下方終端機面板新增分頁開啟指定資料夾（預設 profile） */
+  openInTerminalPanel(dir: string) {
+    if (dir.startsWith("sftp://")) {
+      this.toast("error", t("shell.sftpUnsupported"));
+      return;
+    }
+    this.setShellPanelOpen(true);
+    this.shellOpenRequest = { dir, seq: ++this.shellOpenSeq };
   }
 
   toggleSidebar() {
@@ -3696,10 +3799,16 @@ class AppState {
       visibleColumns: this.visibleColumns,
       columnWidths: this.columnWidths,
       autoPreview: this.autoPreview,
+      visualEffects: this.visualEffects,
       previewPanelSize: this.previewPanelSize,
       layoutSizing: this.layoutSizing,
       openWithDefaults: this.openWithDefaults,
       snapshots: this.snapshots,
+      shellPanelOpen: this.shellPanelOpen,
+      shellPanelHeight: this.shellPanelHeight,
+      shellDefaultProfile: this.shellDefaultProfile,
+      shellCopyOnSelect: this.shellCopyOnSelect,
+      shellFontSize: this.shellFontSize,
       panes: this.panes.map((pane) => {
         const activeIndex = Math.max(
           0,

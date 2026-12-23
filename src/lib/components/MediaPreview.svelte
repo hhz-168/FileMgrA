@@ -48,6 +48,8 @@
   let canvasEl = $state<HTMLCanvasElement | null>(null);
   // 若 asset 協定未回 CORS 標頭，改以一般模式播放，音波改用後備動畫
   let corsFailed = $state(false);
+  // 媒體無法解碼（例如 Linux 缺 GStreamer codec）時顯示提示，不要只留空白播放器
+  let mediaError = $state(false);
   // 繪圖用的播放狀態不放進 $state，避免讓重置用的 effect 追蹤到而反覆重置
   let playing = false;
 
@@ -186,6 +188,7 @@
     untrack(() => {
       playing = false;
       corsFailed = false;
+      mediaError = false;
       cancelAnimationFrame(rafId);
       rafId = 0;
       if (kind === "audio" && canvas) drawVisualizer();
@@ -220,6 +223,9 @@
           {autoplay}
           {loop}
           preload="metadata"
+          onerror={() => {
+            mediaError = true;
+          }}
         ></video>
       {/key}
     </div>
@@ -253,9 +259,17 @@
           }}
           onerror={() => {
             if (!corsFailed) corsFailed = true;
+            else mediaError = true;
           }}
         ></audio>
       {/key}
+    </div>
+  {/if}
+
+  {#if mediaError}
+    <div class="media-error" role="alert">
+      <div>{$t("dialog.previewMediaError")}</div>
+      <div class="media-error-hint">{$t("dialog.previewMediaErrorHint")}</div>
     </div>
   {/if}
 
@@ -380,5 +394,17 @@
   .media-toggle input {
     accent-color: var(--accent);
     margin: 0;
+  }
+  .media-error {
+    padding: 10px 12px;
+    border: 1px solid var(--border, #8884);
+    border-radius: 8px;
+    font-size: 13px;
+    line-height: 1.5;
+  }
+  .media-error-hint {
+    opacity: 0.75;
+    font-size: 12px;
+    word-break: break-all;
   }
 </style>

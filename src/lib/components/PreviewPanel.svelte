@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onMount, untrack } from "svelte";
   import { t } from "svelte-i18n";
   import { api, toAppError } from "$lib/api";
   import { translateError } from "$lib/i18n";
@@ -150,10 +150,19 @@
     computeSide();
   });
 
+  // 只依賴穩定 key（路徑＋大小＋修改時間）：watcher 重載 listing 會換 entry 物件，
+  // 若依賴 identity，預覽會跟著一直重整。
+  const previewKey = $derived(
+    previewEntry
+      ? `${previewEntry.path}|${previewEntry.size}|${previewEntry.modified ?? ""}|${previewEntry.extension ?? ""}`
+      : null
+  );
+
   $effect(() => {
+    void previewKey;
     const path = previewPath;
     const waiting = waitingForClick;
-    const entry = previewEntry;
+    const entry = untrack(() => previewEntry);
     const mySeq = ++loadSeq;
     error = null;
     errorPath = null;

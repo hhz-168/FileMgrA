@@ -1059,11 +1059,15 @@
     font-size: 13px;
     text-align: left;
     cursor: default;
-    transition: background var(--transition-fast);
   }
 
   .row:hover {
     background: var(--bg-hover);
+  }
+
+  :global(:root[data-effects="on"]) .row,
+  :global(:root[data-effects="on"]) .grid-cell {
+    transition: background var(--transition-fast);
   }
 
   .row.selected,
@@ -1203,7 +1207,6 @@
     font-size: 12px;
     cursor: default;
     border-radius: 8px;
-    transition: background var(--transition-fast);
   }
 
   .grid-cell:hover {
