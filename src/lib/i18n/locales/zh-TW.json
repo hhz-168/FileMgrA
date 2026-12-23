@@ -371,6 +371,8 @@
     "settingsCheckFailed": "無法檢查更新（網路異常或 repo 為私有）",
     "previewAutoplay": "自動播放",
     "previewLoop": "循環播放",
+    "previewMediaError": "無法播放此媒體，可能是系統缺少對應的解碼器。",
+    "previewMediaErrorHint": "Linux 可安裝 codec 後重啟：sudo apt install gstreamer1.0-libav gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly",
     "settingsSaveLocation": "設定儲存於應用程式設定目錄",
     "confirmDefault": "確定",
     "launcherPickApp": "選擇 .app 套件…",

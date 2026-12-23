@@ -371,6 +371,8 @@
     "settingsCheckFailed": "Unable to check (offline or private repo)",
     "previewAutoplay": "Autoplay",
     "previewLoop": "Loop",
+    "previewMediaError": "Cannot play this media. Your system may be missing the required codec.",
+    "previewMediaErrorHint": "On Linux, install codecs and restart: sudo apt install gstreamer1.0-libav gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly",
     "settingsSaveLocation": "Settings are stored in the app config directory",
     "confirmDefault": "OK",
     "launcherPickApp": "Choose .app bundle…",
