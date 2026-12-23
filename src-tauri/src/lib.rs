@@ -4,7 +4,10 @@ mod error;
 mod models;
 mod util;
 
+use std::sync::Arc;
+
 use commands::fs::OpState;
+use commands::terminal::TerminalState;
 use commands::search::SearchState;
 use commands::watcher::WatchState;
 
@@ -18,6 +21,7 @@ pub fn run() {
         .manage(OpState::default())
         .manage(SearchState::default())
         .manage(WatchState::default())
+        .manage(Arc::new(TerminalState::default()))
         .invoke_handler(tauri::generate_handler![
             commands::system::home_dir,
             commands::system::get_system_dirs,
@@ -64,9 +68,24 @@ pub fn run() {
             commands::preview::get_thumbnail,
             commands::watcher::watch_dir,
             commands::watcher::unwatch_dir,
+            commands::terminal::terminal_spawn_shell,
+            commands::terminal::terminal_list_serial_ports,
+            commands::terminal::terminal_spawn_serial,
+            commands::terminal::terminal_write,
+            commands::terminal::terminal_resize,
+            commands::terminal::terminal_kill,
             config::load_settings,
             config::save_settings,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|app_handle, event| {
+            // app 結束時終止全部 shell process 並關閉 serial port
+            if let tauri::RunEvent::Exit = event {
+                use tauri::Manager;
+                if let Some(state) = app_handle.try_state::<Arc<TerminalState>>() {
+                    state.kill_all();
+                }
+            }
+        });
 }

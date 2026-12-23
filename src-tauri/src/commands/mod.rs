@@ -8,4 +8,5 @@ pub mod search;
 pub mod sftp;
 pub mod shell_menu;
 pub mod system;
+pub mod terminal;
 pub mod watcher;

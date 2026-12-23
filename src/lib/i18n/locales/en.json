@@ -73,7 +73,9 @@
     "resizeColumnWidth": "Drag to resize column",
     "paneLabel": "Pane {index}",
     "newFolder": "New Folder",
-    "newFolderTitle": "New Folder ({shortcut})"
+    "newFolderTitle": "New Folder ({shortcut})",
+    "shell": "Terminal",
+    "shellHint": "Shell panel (Ctrl+`)"
   },
   "sidebar": {
     "places": "Places",
@@ -512,7 +514,12 @@
     "SHELL_MENU_FAILED": "Cannot open the system context menu",
     "UNSUPPORTED": "This operation is not supported",
     "LIMIT_EXCEEDED": "The allowed size limit was exceeded",
-    "UNKNOWN": "An unexpected error occurred"
+    "UNKNOWN": "An unexpected error occurred",
+    "TERMINAL_SPAWN_FAILED": "Failed to start shell",
+    "SERIAL_LIST_FAILED": "Failed to list serial ports",
+    "SERIAL_OPEN_FAILED": "Failed to open serial port (may be in use)",
+    "TERMINAL_WRITE_FAILED": "Terminal write failed",
+    "TERMINAL_RESIZE_FAILED": "Terminal resize failed"
   },
   "drag": {
     "move": "Move",
@@ -520,5 +527,38 @@
     "sameFolder": "Same folder (Ctrl to copy)",
     "cannotDrop": "Cannot drop here",
     "items": "{count} item(s)"
+  },
+  "shell": {
+    "title": "Terminal",
+    "shell": "Shell",
+    "newTab": "New terminal tab",
+    "newShell": "New Shell",
+    "newSerial": "New Serial connection…",
+    "closeTab": "Close tab (kill process / disconnect)",
+    "closePanel": "Close panel (Ctrl+`)",
+    "resizeHint": "Drag to resize panel",
+    "empty": "No terminal open",
+    "processExited": "[process exited]",
+    "serialTitle": "Serial connection",
+    "port": "Serial Port",
+    "refreshPorts": "Refresh port list",
+    "noPorts": "No serial ports found. Check the device connection.",
+    "baudRate": "Baud Rate",
+    "customBaud": "Custom",
+    "dataBits": "Data Bits",
+    "parity": "Parity",
+    "parityNone": "None",
+    "parityOdd": "Odd",
+    "parityEven": "Even",
+    "stopBits": "Stop Bits",
+    "flowControl": "Flow Control",
+    "flowNone": "None",
+    "flowHardware": "RTS/CTS",
+    "flowSoftware": "XON/XOFF",
+    "connect": "Connect",
+    "connecting": "Connecting…",
+    "noPortSelected": "Select a serial port first",
+    "invalidBaud": "Invalid baud rate",
+    "serialConnected": "Connected to {port} · {baud}"
   }
 }

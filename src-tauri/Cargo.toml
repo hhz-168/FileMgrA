@@ -39,6 +39,9 @@ russh-sftp = "4.0"
 tokio = { version = "1", features = ["rt", "time", "net", "io-util", "sync"] }
 # SFTP 密碼儲存於作業系統憑證管理員（Windows Credential Manager / macOS Keychain / Secret Service）
 keyring = "4"
+# Shell panel：PTY 終端機與 Serial COM port
+portable-pty = "0.9"
+serialport = { version = "4", default-features = false }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6.5"

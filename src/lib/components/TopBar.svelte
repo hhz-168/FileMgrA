@@ -177,6 +177,17 @@
   <button
     type="button"
     class="toggle-chip"
+    class:active={app.shellPanelOpen}
+    title={$t("toolbar.shellHint")}
+    aria-pressed={app.shellPanelOpen}
+    onclick={() => app.toggleShellPanel()}
+  >
+    <Icon name="terminal" size={15} />
+    <span>{$t("toolbar.shell")}</span>
+  </button>
+  <button
+    type="button"
+    class="toggle-chip"
     title={$t("toolbar.snapshotsHint")}
     onclick={() => (app.dialog = { type: "snapshots" })}
   >

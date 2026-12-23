@@ -23,6 +23,20 @@ import type {
   SystemDirs,
 } from "./types";
 
+export interface SerialPortInfo {
+  name: string;
+  description: string;
+}
+
+export interface SerialOptions {
+  port: string;
+  baudRate: number;
+  dataBits: number;
+  parity: string;
+  stopBits: number;
+  flowControl: string;
+}
+
 export const api = {
   homeDir: () => invoke<string>("home_dir"),
   getSystemDirs: () => invoke<SystemDirs>("get_system_dirs"),
@@ -106,6 +120,16 @@ export const api = {
 
   watchDir: (path: string) => invoke<void>("watch_dir", { path }),
   unwatchDir: (path: string) => invoke<void>("unwatch_dir", { path }),
+
+  terminalSpawnShell: (id: string, cwd: string | null, cols: number, rows: number) =>
+    invoke<string>("terminal_spawn_shell", { id, cwd, cols, rows }),
+  terminalListSerialPorts: () => invoke<SerialPortInfo[]>("terminal_list_serial_ports"),
+  terminalSpawnSerial: (id: string, options: SerialOptions) =>
+    invoke<void>("terminal_spawn_serial", { id, ...options }),
+  terminalWrite: (id: string, data: string) => invoke<void>("terminal_write", { id, data }),
+  terminalResize: (id: string, cols: number, rows: number) =>
+    invoke<void>("terminal_resize", { id, cols, rows }),
+  terminalKill: (id: string) => invoke<void>("terminal_kill", { id }),
 
   loadSettings: () => invoke<Record<string, unknown>>("load_settings"),
   saveSettings: (settings: Record<string, unknown>) =>

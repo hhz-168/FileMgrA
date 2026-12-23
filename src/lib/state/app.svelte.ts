@@ -510,6 +510,8 @@ class AppState {
   drives = $state<DriveInfo[]>([]);
   launchers = $state<Launcher[]>([]);
   snapshots = $state<WorkspaceSnapshot[]>([]);
+  shellPanelOpen = $state(false);
+  shellPanelHeight = $state(280);
   networkLocations = $state<NetworkLocation[]>([]);
   mountedNetworks = $state<Record<string, string>>({});
   networkStatus = $state<Record<string, NetworkStatus>>({});
@@ -666,6 +668,10 @@ class AppState {
     if (!home) home = "/";
 
     this.snapshots = normalizeSnapshots(saved.snapshots);
+    if (typeof saved.shellPanelOpen === "boolean") this.shellPanelOpen = saved.shellPanelOpen;
+    if (typeof saved.shellPanelHeight === "number" && Number.isFinite(saved.shellPanelHeight)) {
+      this.shellPanelHeight = Math.max(120, Math.min(900, Math.round(saved.shellPanelHeight)));
+    }
     this.panes = this.buildPanes(normalizeSnapshotPanes(saved.panes), savedPaths, home);
     const visibleCount = layoutCount(this.layout);
     const savedActivePane =
@@ -2433,6 +2439,20 @@ class AppState {
     this.saveSoon();
   }
 
+  setShellPanelOpen(open: boolean) {
+    this.shellPanelOpen = open;
+    this.saveSoon();
+  }
+
+  toggleShellPanel() {
+    this.setShellPanelOpen(!this.shellPanelOpen);
+  }
+
+  setShellPanelHeight(height: number, persist = true) {
+    this.shellPanelHeight = Math.max(120, Math.min(900, Math.round(height)));
+    if (persist) this.saveSoon();
+  }
+
   toggleSidebar() {
     this.sidebarOpen = !this.sidebarOpen;
     this.saveSoon();
@@ -3670,6 +3690,8 @@ class AppState {
       layoutSizing: this.layoutSizing,
       openWithDefaults: this.openWithDefaults,
       snapshots: this.snapshots,
+      shellPanelOpen: this.shellPanelOpen,
+      shellPanelHeight: this.shellPanelHeight,
       panes: this.panes.map((pane) => {
         const activeIndex = Math.max(
           0,
