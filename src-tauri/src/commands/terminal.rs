@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use base64::Engine;
@@ -225,6 +225,7 @@ pub struct ShellProfile {
     pub can_elevate: bool,
 }
 
+#[derive(Clone)]
 struct ProfileDef {
     id: String,
     label: String,
@@ -420,8 +421,15 @@ fn detect_profiles() -> Vec<ProfileDef> {
     profiles
 }
 
+/// Profile 偵測快取：Windows 偵測含 `wsl.exe -l -q` 子行程，
+/// 每次 spawn/list 都重跑會卡 UI（冷啟動可達數秒），只偵測一次。
+fn cached_profiles() -> &'static Vec<ProfileDef> {
+    static CACHE: OnceLock<Vec<ProfileDef>> = OnceLock::new();
+    CACHE.get_or_init(detect_profiles)
+}
+
 fn resolve_profile(profile_id: Option<&str>) -> Option<ProfileDef> {
-    let mut profiles = detect_profiles();
+    let mut profiles = cached_profiles().clone();
     if let Some(id) = profile_id {
         if let Some(index) = profiles.iter().position(|profile| profile.id == id) {
             return Some(profiles.swap_remove(index));
@@ -431,17 +439,41 @@ fn resolve_profile(profile_id: Option<&str>) -> Option<ProfileDef> {
 }
 
 #[tauri::command]
-pub fn terminal_list_shell_profiles() -> Vec<ShellProfile> {
-    detect_profiles()
-        .iter()
-        .map(ProfileDef::to_public)
-        .collect()
+pub async fn terminal_list_shell_profiles() -> Vec<ShellProfile> {
+    // async + spawn_blocking：同步 command 在主執行緒跑，
+    // wsl.exe 偵測冷啟動會凍結整個 UI 數秒。
+    tauri::async_runtime::spawn_blocking(|| {
+        cached_profiles()
+            .iter()
+            .map(ProfileDef::to_public)
+            .collect()
+    })
+    .await
+    .unwrap_or_default()
 }
 
 #[tauri::command]
-pub fn terminal_spawn_shell(
+pub async fn terminal_spawn_shell(
     app: AppHandle,
     state: State<'_, Arc<TerminalState>>,
+    id: String,
+    profile_id: Option<String>,
+    cwd: Option<String>,
+    cols: u16,
+    rows: u16,
+) -> AppResult<String> {
+    // PTY spawn（尤其 WSL 冷啟動）放背景執行緒，不凍結 UI。
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        spawn_shell_blocking(app, state, id, profile_id, cwd, cols, rows)
+    })
+    .await
+    .map_err(|err| AppError::new("TERMINAL_SPAWN_FAILED", err.to_string()))?
+}
+
+fn spawn_shell_blocking(
+    app: AppHandle,
+    state: Arc<TerminalState>,
     id: String,
     profile_id: Option<String>,
     cwd: Option<String>,

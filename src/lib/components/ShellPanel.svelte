@@ -324,12 +324,19 @@
     activeTabId = tabId;
   }
 
-  async function loadProfiles() {
-    try {
-      profiles = await api.terminalListShellProfiles();
-    } catch {
-      profiles = [];
-    }
+  let profilesPromise: Promise<void> | null = null;
+  function loadProfiles(): Promise<void> {
+    // Lazy + deduped: detection spawns wsl.exe on Windows; do not run it
+    // at app startup while the panel is closed.
+    profilesPromise ??= (async () => {
+      try {
+        profiles = await api.terminalListShellProfiles();
+      } catch {
+        profiles = [];
+        profilesPromise = null;
+      }
+    })();
+    return profilesPromise;
   }
 
   async function spawnShellPane(pane: TermPane, cwd: string | null) {
@@ -679,7 +686,11 @@
 
   $effect(() => {
     if (listenersReady && app.shellPanelOpen && tabs.length === 0 && !serialFormOpen && !app.shellOpenRequest) {
-      void newShellTab();
+      // Wait for profiles so the saved/default profile is resolved
+      // (otherwise profileId falls back to the raw saved id).
+      void loadProfiles().then(() => {
+        if (app.shellPanelOpen && tabs.length === 0 && !serialFormOpen) void newShellTab();
+      });
     }
     if (app.shellPanelOpen && activeTabId) {
       void fitVisibleSoon();
@@ -694,7 +705,6 @@
   });
 
   onMount(async () => {
-    void loadProfiles();
     unlisteners.push(
       await listen<{ id: string; data: string }>("terminal-output", (event) => {
         writeOutput(event.payload.id, decodeBase64(event.payload.data));
