@@ -42,6 +42,7 @@
     cwd: string | null;
     promptReady: boolean;
     userDirty: boolean;
+    lastUserInputAt: number;
   };
 
   const BAUD_RATES = [
@@ -123,7 +124,7 @@
   function meta(id: string): SessionMeta {
     let entry = sessionMeta.get(id);
     if (!entry) {
-      entry = { cwd: null, promptReady: false, userDirty: false };
+      entry = { cwd: null, promptReady: false, userDirty: false, lastUserInputAt: 0 };
       sessionMeta.set(id, entry);
     }
     return entry;
@@ -159,22 +160,22 @@
   function cdCommand(pane: TermPane, windowsPath: string): string {
     const id = pane.profileId ?? "";
     if (id === "pwsh" || id === "powershell") {
-      return `Set-Location -LiteralPath '${windowsPath.replace(/'/g, "''")}'\r`;
+      return `Set-Location -LiteralPath '${windowsPath.replace(/'/g, "''")}'`;
     }
-    if (id === "cmd") return `cd /d "${windowsPath}"\r`;
+    if (id === "cmd") return `cd /d "${windowsPath}"`;
     if (id.startsWith("wsl:")) {
       const posix = windowsPath
         .replace(/^([a-zA-Z]):/, (_, d: string) => `/mnt/${d.toLowerCase()}`)
         .replace(/\\/g, "/");
-      return `cd '${posix.replace(/'/g, "'\\''")}'\r`;
+      return `cd '${posix.replace(/'/g, "'\\''")}'`;
     }
     if (id === "git-bash") {
       const posix = windowsPath
         .replace(/^([a-zA-Z]):/, (_, d: string) => `/${d.toLowerCase()}`)
         .replace(/\\/g, "/");
-      return `cd '${posix.replace(/'/g, "'\\''")}'\r`;
+      return `cd '${posix.replace(/'/g, "'\\''")}'`;
     }
-    return `cd '${windowsPath.replace(/'/g, "'\\''")}'\r`;
+    return `cd '${windowsPath.replace(/'/g, "'\\''")}'`;
   }
 
   // ---------- cwd 同步 ----------
@@ -211,7 +212,28 @@
     }
     lastPaneDrivenCd = { path: target, at: Date.now() };
     entry.promptReady = false;
-    void api.terminalWrite(pane.id, cdCommand(pane, target)).catch(() => {});
+    const sentAt = Date.now();
+    const command = cdCommand(pane, target);
+    // 文字與 Enter 分開送：同一 chunk 送入時 PSReadLine 會把整段當貼上，
+    // 尾端 \r 變成換行而非 AcceptLine，指令停在 prompt 不執行（focus 後才跑）。
+    // Enter 獨立成一次寫入才會被當成按鍵立即執行，不需 focus 終端機。
+    void (async () => {
+      try {
+        await api.terminalWrite(pane.id, command);
+        await new Promise((resolve) => setTimeout(resolve, 120));
+        await api.terminalWrite(pane.id, "\r");
+      } catch {
+        return;
+      }
+      // 保底：700ms 後 cwd 仍未變且使用者沒有介入打字，補送一次 Enter
+      setTimeout(() => {
+        const current = meta(pane.id);
+        if (current.cwd === target) return;
+        if (current.lastUserInputAt > sentAt) return;
+        if (current.promptReady) return; // 已回到 prompt（cd 已執行但失敗等），不要亂送
+        void api.terminalWrite(pane.id, "\r").catch(() => {});
+      }, 700);
+    })();
   }
 
   // 窗格路徑變化 → 終端機跟隨（模式開啟時）
@@ -346,6 +368,7 @@
     term.open(host);
     term.onData((data) => {
       const entry = meta(pane.id);
+      entry.lastUserInputAt = Date.now();
       if (data.includes("\r")) {
         entry.promptReady = false;
         entry.userDirty = false;
