@@ -512,6 +512,8 @@ class AppState {
   snapshots = $state<WorkspaceSnapshot[]>([]);
   shellPanelOpen = $state(false);
   shellPanelHeight = $state(280);
+  /** 終端機預設 shell profile id（null = 後端偵測的第一個） */
+  shellDefaultProfile = $state<string | null>(null);
   networkLocations = $state<NetworkLocation[]>([]);
   mountedNetworks = $state<Record<string, string>>({});
   networkStatus = $state<Record<string, NetworkStatus>>({});
@@ -671,6 +673,9 @@ class AppState {
     if (typeof saved.shellPanelOpen === "boolean") this.shellPanelOpen = saved.shellPanelOpen;
     if (typeof saved.shellPanelHeight === "number" && Number.isFinite(saved.shellPanelHeight)) {
       this.shellPanelHeight = Math.max(120, Math.min(900, Math.round(saved.shellPanelHeight)));
+    }
+    if (typeof saved.shellDefaultProfile === "string" && saved.shellDefaultProfile) {
+      this.shellDefaultProfile = saved.shellDefaultProfile;
     }
     this.panes = this.buildPanes(normalizeSnapshotPanes(saved.panes), savedPaths, home);
     const visibleCount = layoutCount(this.layout);
@@ -2453,6 +2458,11 @@ class AppState {
     if (persist) this.saveSoon();
   }
 
+  setShellDefaultProfile(profileId: string | null) {
+    this.shellDefaultProfile = profileId;
+    this.saveSoon();
+  }
+
   toggleSidebar() {
     this.sidebarOpen = !this.sidebarOpen;
     this.saveSoon();
@@ -3692,6 +3702,7 @@ class AppState {
       snapshots: this.snapshots,
       shellPanelOpen: this.shellPanelOpen,
       shellPanelHeight: this.shellPanelHeight,
+      shellDefaultProfile: this.shellDefaultProfile,
       panes: this.panes.map((pane) => {
         const activeIndex = Math.max(
           0,

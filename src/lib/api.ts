@@ -28,6 +28,12 @@ export interface SerialPortInfo {
   description: string;
 }
 
+export interface ShellProfile {
+  id: string;
+  label: string;
+  canElevate: boolean;
+}
+
 export interface SerialOptions {
   port: string;
   baudRate: number;
@@ -121,8 +127,16 @@ export const api = {
   watchDir: (path: string) => invoke<void>("watch_dir", { path }),
   unwatchDir: (path: string) => invoke<void>("unwatch_dir", { path }),
 
-  terminalSpawnShell: (id: string, cwd: string | null, cols: number, rows: number) =>
-    invoke<string>("terminal_spawn_shell", { id, cwd, cols, rows }),
+  terminalListShellProfiles: () => invoke<ShellProfile[]>("terminal_list_shell_profiles"),
+  terminalSpawnShell: (
+    id: string,
+    profileId: string | null,
+    cwd: string | null,
+    cols: number,
+    rows: number
+  ) => invoke<string>("terminal_spawn_shell", { id, profileId, cwd, cols, rows }),
+  terminalOpenElevated: (profileId: string, cwd: string | null) =>
+    invoke<void>("terminal_open_elevated", { profileId, cwd }),
   terminalListSerialPorts: () => invoke<SerialPortInfo[]>("terminal_list_serial_ports"),
   terminalSpawnSerial: (id: string, options: SerialOptions) =>
     invoke<void>("terminal_spawn_serial", { id, ...options }),

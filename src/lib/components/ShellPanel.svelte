@@ -5,7 +5,7 @@
   import { Terminal } from "@xterm/xterm";
   import { FitAddon } from "@xterm/addon-fit";
   import "@xterm/xterm/css/xterm.css";
-  import { api, toAppError, type SerialPortInfo } from "$lib/api";
+  import { api, toAppError, type SerialPortInfo, type ShellProfile } from "$lib/api";
   import { app } from "$lib/state/app.svelte";
   import Icon from "./Icon.svelte";
 
@@ -24,6 +24,12 @@
   let tabs = $state<ShellTab[]>([]);
   let activeId = $state<string | null>(null);
   let menuOpen = $state(false);
+  let profiles = $state<ShellProfile[]>([]);
+
+  const defaultProfile = $derived(
+    profiles.find((profile) => profile.id === app.shellDefaultProfile) ?? profiles[0] ?? null
+  );
+  const elevatedProfiles = $derived(profiles.filter((profile) => profile.canElevate));
   let serialFormOpen = $state(false);
   let ports = $state<SerialPortInfo[]>([]);
   let portsLoading = $state(false);
@@ -95,10 +101,24 @@
     terminals.get(id)?.term.focus();
   }
 
-  async function newShellTab() {
+  async function loadProfiles() {
+    try {
+      profiles = await api.terminalListShellProfiles();
+    } catch {
+      profiles = [];
+    }
+  }
+
+  async function newShellTab(profile?: ShellProfile | null) {
     menuOpen = false;
+    const chosen = profile ?? defaultProfile;
     const id = `term-${++seq}`;
-    const tab: ShellTab = { id, kind: "shell", title: $t("shell.shell"), exited: false };
+    const tab: ShellTab = {
+      id,
+      kind: "shell",
+      title: chosen?.label ?? $t("shell.shell"),
+      exited: false,
+    };
     tabs = [...tabs, tab];
     activeId = id;
     await tick();
@@ -109,6 +129,7 @@
     try {
       const label = await api.terminalSpawnShell(
         id,
+        chosen?.id ?? app.shellDefaultProfile,
         cwd,
         entry?.term.cols ?? 80,
         entry?.term.rows ?? 24
@@ -142,6 +163,20 @@
     menuOpen = false;
     serialFormOpen = true;
     await refreshPorts();
+  }
+
+  async function toggleMenu() {
+    menuOpen = !menuOpen;
+    if (menuOpen) await loadProfiles();
+  }
+
+  async function openElevated(profile: ShellProfile) {
+    menuOpen = false;
+    try {
+      await api.terminalOpenElevated(profile.id, app.getActiveTab()?.path ?? null);
+    } catch (err) {
+      app.toast("error", toAppError(err).message);
+    }
   }
 
   async function connectSerial() {
@@ -234,6 +269,7 @@
   });
 
   onMount(async () => {
+    void loadProfiles();
     unlisteners.push(
       await listen<{ id: string; data: string }>("terminal-output", (event) => {
         terminals.get(event.payload.id)?.term.write(decodeBase64(event.payload.data));
@@ -314,22 +350,70 @@
         <button
           type="button"
           class="icon-btn"
-          title={$t("shell.newTab")}
+          title={defaultProfile
+            ? `${$t("shell.newTab")} (${defaultProfile.label})`
+            : $t("shell.newTab")}
           aria-label={$t("shell.newTab")}
-          onclick={() => (menuOpen = !menuOpen)}
+          onclick={() => void newShellTab()}
         >
           <Icon name="plus" size={15} />
         </button>
+        <button
+          type="button"
+          class="icon-btn chevron-btn"
+          title={$t("shell.selectProfile")}
+          aria-label={$t("shell.selectProfile")}
+          onclick={() => void toggleMenu()}
+        >
+          <Icon name="chevron-down" size={13} />
+        </button>
         {#if menuOpen}
+          <button
+            type="button"
+            class="menu-backdrop"
+            aria-label={$t("shell.selectProfile")}
+            onclick={() => (menuOpen = false)}
+          ></button>
           <div class="new-menu">
-            <button type="button" onclick={() => void newShellTab()}>
-              <Icon name="terminal" size={14} />
-              {$t("shell.newShell")}
-            </button>
+            {#each profiles as profile (profile.id)}
+              <div class="menu-row">
+                <button type="button" class="menu-main" onclick={() => void newShellTab(profile)}>
+                  <Icon name="terminal" size={14} />
+                  <span class="menu-label">{profile.label}</span>
+                  {#if defaultProfile?.id === profile.id}
+                    <span class="default-badge">{$t("shell.defaultProfile")}</span>
+                  {/if}
+                </button>
+                <button
+                  type="button"
+                  class="set-default-btn"
+                  class:is-default={defaultProfile?.id === profile.id}
+                  title={$t("shell.setAsDefault")}
+                  aria-label={`${$t("shell.setAsDefault")}: ${profile.label}`}
+                  onclick={() => app.setShellDefaultProfile(profile.id)}
+                >
+                  <Icon name="star" size={13} />
+                </button>
+              </div>
+            {/each}
+            <div class="menu-divider"></div>
             <button type="button" onclick={() => void openSerialForm()}>
               <Icon name="plug" size={14} />
               {$t("shell.newSerial")}
             </button>
+            {#if elevatedProfiles.length > 0}
+              <div class="menu-divider"></div>
+              {#each elevatedProfiles as profile (profile.id)}
+                <button
+                  type="button"
+                  title={$t("shell.elevatedHint")}
+                  onclick={() => void openElevated(profile)}
+                >
+                  <Icon name="shield" size={14} />
+                  {$t("shell.openElevated", { values: { label: profile.label } })}
+                </button>
+              {/each}
+            {/if}
           </div>
         {/if}
       </div>
@@ -574,6 +658,22 @@
   .new-wrap {
     position: relative;
     flex: none;
+    display: flex;
+    align-items: center;
+  }
+
+  .chevron-btn {
+    width: 18px;
+    margin-left: -4px;
+  }
+
+  .menu-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 19;
+    border: none;
+    background: transparent;
+    cursor: default;
   }
 
   .new-menu {
@@ -583,7 +683,9 @@
     z-index: 20;
     display: flex;
     flex-direction: column;
-    min-width: 190px;
+    min-width: 240px;
+    max-height: min(420px, 70vh);
+    overflow-y: auto;
     padding: 4px;
     border: 1px solid var(--border);
     border-radius: 8px;
@@ -607,6 +709,51 @@
 
   .new-menu button:hover {
     background: var(--bg-hover, rgba(127, 127, 127, 0.12));
+  }
+
+  .menu-row {
+    display: flex;
+    align-items: center;
+  }
+
+  .menu-row .menu-main {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .menu-label {
+    flex: 1;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .default-badge {
+    flex: none;
+    font-size: 10.5px;
+    padding: 1px 6px;
+    border-radius: 8px;
+    background: var(--bg-hover, rgba(127, 127, 127, 0.16));
+    color: var(--text-muted);
+  }
+
+  .set-default-btn {
+    flex: none;
+    padding: 6px !important;
+    color: var(--text-muted) !important;
+    opacity: 0.45;
+  }
+
+  .set-default-btn:hover,
+  .set-default-btn.is-default {
+    opacity: 1;
+    color: var(--accent) !important;
+  }
+
+  .menu-divider {
+    height: 1px;
+    margin: 4px 6px;
+    background: var(--border);
   }
 
   .panel-body {

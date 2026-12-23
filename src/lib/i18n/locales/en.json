@@ -519,7 +519,9 @@
     "SERIAL_LIST_FAILED": "Failed to list serial ports",
     "SERIAL_OPEN_FAILED": "Failed to open serial port (may be in use)",
     "TERMINAL_WRITE_FAILED": "Terminal write failed",
-    "TERMINAL_RESIZE_FAILED": "Terminal resize failed"
+    "TERMINAL_RESIZE_FAILED": "Terminal resize failed",
+    "TERMINAL_ELEVATED_UNSUPPORTED": "Administrator terminal is not supported for this shell",
+    "TERMINAL_ELEVATED_FAILED": "Failed to open administrator terminal: {message}"
   },
   "drag": {
     "move": "Move",
@@ -559,6 +561,11 @@
     "connecting": "Connecting…",
     "noPortSelected": "Select a serial port first",
     "invalidBaud": "Invalid baud rate",
-    "serialConnected": "Connected to {port} · {baud}"
+    "serialConnected": "Connected to {port} · {baud}",
+    "selectProfile": "Select shell profile",
+    "defaultProfile": "Default",
+    "setAsDefault": "Set as default",
+    "openElevated": "{label} (Administrator)",
+    "elevatedHint": "Opens a new elevated window (UAC)"
   }
 }

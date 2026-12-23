@@ -519,7 +519,9 @@
     "SERIAL_LIST_FAILED": "無法列出 COM port",
     "SERIAL_OPEN_FAILED": "無法開啟 COM port（可能被其他程式占用）",
     "TERMINAL_WRITE_FAILED": "終端機寫入失敗",
-    "TERMINAL_RESIZE_FAILED": "終端機調整大小失敗"
+    "TERMINAL_RESIZE_FAILED": "終端機調整大小失敗",
+    "TERMINAL_ELEVATED_UNSUPPORTED": "此 Shell 不支援以系統管理員身分開啟",
+    "TERMINAL_ELEVATED_FAILED": "無法開啟系統管理員終端機：{message}"
   },
   "drag": {
     "move": "移動",
@@ -559,6 +561,11 @@
     "connecting": "連線中…",
     "noPortSelected": "請先選擇 COM port",
     "invalidBaud": "Baud rate 不正確",
-    "serialConnected": "已連線 {port} · {baud}"
+    "serialConnected": "已連線 {port} · {baud}",
+    "selectProfile": "選擇 Shell",
+    "defaultProfile": "預設",
+    "setAsDefault": "設為預設",
+    "openElevated": "{label}（系統管理員）",
+    "elevatedHint": "以系統管理員身分開新視窗（UAC）"
   }
 }

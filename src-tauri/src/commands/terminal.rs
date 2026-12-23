@@ -121,44 +121,219 @@ fn flush(app: &AppHandle, id: &str, pending: &mut Vec<u8>) {
     );
 }
 
-fn default_shell() -> (String, Vec<String>) {
-    #[cfg(target_os = "windows")]
-    {
-        // 優先 PowerShell 7（pwsh），沒有就用內建 Windows PowerShell
-        let on_path = |name: &str| {
-            std::env::var_os("PATH")
-                .map(|paths| {
-                    std::env::split_paths(&paths).any(|dir| dir.join(name).is_file())
-                })
-                .unwrap_or(false)
-        };
-        if on_path("pwsh.exe") {
-            return ("pwsh.exe".into(), vec!["-NoLogo".into()]);
+/// Shell profile（VS Code 式）：前端只傳 id，實際指令由後端偵測結果決定。
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShellProfile {
+    pub id: String,
+    pub label: String,
+    /// 是否可「以系統管理員身分開啟」（僅 Windows 的 PowerShell/cmd）
+    pub can_elevate: bool,
+}
+
+struct ProfileDef {
+    id: String,
+    label: String,
+    program: String,
+    args: Vec<String>,
+    can_elevate: bool,
+    /// WSL 發行版名稱（cwd 需經 `wsl.exe --cd` 傳入）
+    wsl_distro: Option<String>,
+}
+
+impl ProfileDef {
+    fn to_public(&self) -> ShellProfile {
+        ShellProfile {
+            id: self.id.clone(),
+            label: self.label.clone(),
+            can_elevate: self.can_elevate,
         }
-        ("powershell.exe".into(), vec!["-NoLogo".into()])
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/bash".into());
-        (shell, vec!["-l".into()])
     }
 }
 
-fn shell_label(program: &str) -> String {
-    let base = program
-        .rsplit(['/', '\\'])
-        .next()
-        .unwrap_or(program)
-        .trim_end_matches(".exe");
-    match base.to_lowercase().as_str() {
-        "pwsh" => "PowerShell".into(),
-        "powershell" => "Windows PowerShell".into(),
-        "cmd" => "Command Prompt".into(),
-        "zsh" => "zsh".into(),
-        "bash" => "bash".into(),
-        "fish" => "fish".into(),
-        other => other.to_string(),
+#[cfg(target_os = "windows")]
+fn find_on_path(name: &str) -> Option<std::path::PathBuf> {
+    let paths = std::env::var_os("PATH")?;
+    std::env::split_paths(&paths)
+        .map(|dir| dir.join(name))
+        .find(|candidate| candidate.is_file())
+}
+
+#[cfg(target_os = "windows")]
+fn system32() -> std::path::PathBuf {
+    let root = std::env::var_os("SystemRoot")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from(r"C:\Windows"));
+    root.join("System32")
+}
+
+/// `wsl.exe -l -q` 輸出為 UTF-16LE，逐行一個發行版名稱。
+#[cfg(target_os = "windows")]
+fn decode_utf16le(bytes: &[u8]) -> String {
+    let units: Vec<u16> = bytes
+        .chunks_exact(2)
+        .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+        .collect();
+    String::from_utf16_lossy(&units)
+}
+
+#[cfg(target_os = "windows")]
+fn wsl_distros(wsl_exe: &std::path::Path) -> Vec<String> {
+    let Ok(output) = std::process::Command::new(wsl_exe)
+        .args(["-l", "-q"])
+        .output()
+    else {
+        return Vec::new();
+    };
+    if !output.status.success() {
+        return Vec::new();
     }
+    decode_utf16le(&output.stdout)
+        .lines()
+        .map(|line| line.trim().trim_matches('\u{feff}').trim().to_string())
+        .filter(|line| !line.is_empty())
+        .collect()
+}
+
+fn detect_profiles() -> Vec<ProfileDef> {
+    let mut profiles: Vec<ProfileDef> = Vec::new();
+    #[cfg(target_os = "windows")]
+    {
+        // PowerShell 7（pwsh）：PATH 或標準安裝路徑
+        let pwsh = find_on_path("pwsh.exe").or_else(|| {
+            let candidate = std::path::PathBuf::from(r"C:\Program Files\PowerShell\7\pwsh.exe");
+            candidate.is_file().then_some(candidate)
+        });
+        if let Some(path) = pwsh {
+            profiles.push(ProfileDef {
+                id: "pwsh".into(),
+                label: "PowerShell".into(),
+                program: path.to_string_lossy().into_owned(),
+                args: vec!["-NoLogo".into()],
+                can_elevate: true,
+                wsl_distro: None,
+            });
+        }
+        // Windows PowerShell（內建）
+        let powershell = system32().join(r"WindowsPowerShell\v1.0\powershell.exe");
+        if powershell.is_file() {
+            profiles.push(ProfileDef {
+                id: "powershell".into(),
+                label: "Windows PowerShell".into(),
+                program: powershell.to_string_lossy().into_owned(),
+                args: vec!["-NoLogo".into()],
+                can_elevate: true,
+                wsl_distro: None,
+            });
+        }
+        // 命令提示字元（cmd）：chcp 65001 避免中文亂碼
+        let cmd = system32().join("cmd.exe");
+        if cmd.is_file() {
+            profiles.push(ProfileDef {
+                id: "cmd".into(),
+                label: "Command Prompt".into(),
+                program: cmd.to_string_lossy().into_owned(),
+                args: vec!["/K".into(), "chcp 65001 >nul".into()],
+                can_elevate: true,
+                wsl_distro: None,
+            });
+        }
+        // Git Bash（有裝才出現）
+        let git_bash_candidates = [
+            std::path::PathBuf::from(r"C:\Program Files\Git\bin\bash.exe"),
+            std::path::PathBuf::from(r"C:\Program Files (x86)\Git\bin\bash.exe"),
+            std::env::var_os("LOCALAPPDATA")
+                .map(|dir| std::path::PathBuf::from(dir).join(r"Programs\Git\bin\bash.exe"))
+                .unwrap_or_default(),
+        ];
+        if let Some(path) = git_bash_candidates.iter().find(|p| p.is_file()) {
+            profiles.push(ProfileDef {
+                id: "git-bash".into(),
+                label: "Git Bash".into(),
+                program: path.to_string_lossy().into_owned(),
+                args: vec!["--login".into(), "-i".into()],
+                can_elevate: false,
+                wsl_distro: None,
+            });
+        }
+        // WSL 各發行版
+        let wsl = system32().join("wsl.exe");
+        if wsl.is_file() {
+            for distro in wsl_distros(&wsl) {
+                profiles.push(ProfileDef {
+                    id: format!("wsl:{distro}"),
+                    label: format!("WSL: {distro}"),
+                    program: wsl.to_string_lossy().into_owned(),
+                    args: vec!["-d".into(), distro.clone()],
+                    can_elevate: false,
+                    wsl_distro: Some(distro),
+                });
+            }
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        // $SHELL 優先，其次常見 shell（有裝才列），以名稱去重
+        let mut seen: Vec<String> = Vec::new();
+        let mut candidates: Vec<String> = Vec::new();
+        if let Ok(shell) = std::env::var("SHELL") {
+            if !shell.is_empty() {
+                candidates.push(shell);
+            }
+        }
+        for name in ["zsh", "bash", "fish", "sh"] {
+            for dir in ["/bin", "/usr/bin", "/usr/local/bin", "/opt/homebrew/bin"] {
+                candidates.push(format!("{dir}/{name}"));
+            }
+        }
+        for path in candidates {
+            if !std::path::Path::new(&path).is_file() {
+                continue;
+            }
+            let name = path.rsplit('/').next().unwrap_or(&path).to_string();
+            if seen.contains(&name) {
+                continue;
+            }
+            seen.push(name.clone());
+            profiles.push(ProfileDef {
+                id: format!("unix:{name}"),
+                label: name,
+                program: path,
+                args: vec!["-l".into()],
+                can_elevate: false,
+                wsl_distro: None,
+            });
+        }
+        if profiles.is_empty() {
+            profiles.push(ProfileDef {
+                id: "unix:sh".into(),
+                label: "sh".into(),
+                program: "/bin/sh".into(),
+                args: vec!["-l".into()],
+                can_elevate: false,
+                wsl_distro: None,
+            });
+        }
+    }
+    profiles
+}
+
+fn resolve_profile(profile_id: Option<&str>) -> Option<ProfileDef> {
+    let mut profiles = detect_profiles();
+    if let Some(id) = profile_id {
+        if let Some(index) = profiles.iter().position(|profile| profile.id == id) {
+            return Some(profiles.swap_remove(index));
+        }
+    }
+    profiles.into_iter().next()
+}
+
+#[tauri::command]
+pub fn terminal_list_shell_profiles() -> Vec<ShellProfile> {
+    detect_profiles()
+        .iter()
+        .map(ProfileDef::to_public)
+        .collect()
 }
 
 #[tauri::command]
@@ -166,11 +341,14 @@ pub fn terminal_spawn_shell(
     app: AppHandle,
     state: State<'_, Arc<TerminalState>>,
     id: String,
+    profile_id: Option<String>,
     cwd: Option<String>,
     cols: u16,
     rows: u16,
 ) -> AppResult<String> {
-    let (program, args) = default_shell();
+    let profile = resolve_profile(profile_id.as_deref()).ok_or_else(|| {
+        AppError::new("TERMINAL_SPAWN_FAILED", "no shell profile available")
+    })?;
     let pair = native_pty_system()
         .openpty(PtySize {
             rows: rows.max(2),
@@ -180,10 +358,21 @@ pub fn terminal_spawn_shell(
         })
         .map_err(|e| AppError::new("TERMINAL_SPAWN_FAILED", e.to_string()))?;
 
-    let mut cmd = CommandBuilder::new(&program);
-    cmd.args(&args);
-    if let Some(dir) = cwd.filter(|d| std::path::Path::new(d).is_dir()) {
+    let cwd = cwd.filter(|d| std::path::Path::new(d).is_dir());
+    let mut cmd = CommandBuilder::new(&profile.program);
+    cmd.args(&profile.args);
+    if profile.wsl_distro.is_some() {
+        // wsl.exe --cd 接受 Windows 路徑並自動轉換（已實測）
+        if let Some(dir) = &cwd {
+            cmd.arg("--cd");
+            cmd.arg(dir);
+        }
+    } else if let Some(dir) = &cwd {
         cmd.cwd(dir);
+    }
+    if profile.id == "git-bash" {
+        // 讓 Git Bash --login 停留在 cwd 而不是跳回 home
+        cmd.env("CHERE_INVOKING", "1");
     }
     cmd.env("TERM", "xterm-256color");
 
@@ -211,7 +400,127 @@ pub fn terminal_spawn_shell(
             child,
         },
     );
-    Ok(shell_label(&program))
+    Ok(profile.label)
+}
+
+/// Windows 命令列參數引號（ShellExecute 參數串用）
+#[cfg(target_os = "windows")]
+fn quote_arg(arg: &str) -> String {
+    if !arg.is_empty() && !arg.contains([' ', '"', '\t']) {
+        return arg.to_string();
+    }
+    let mut quoted = String::from("\"");
+    let mut backslashes = 0usize;
+    for ch in arg.chars() {
+        match ch {
+            '\\' => backslashes += 1,
+            '"' => {
+                quoted.push_str(&"\\".repeat(backslashes * 2 + 1));
+                quoted.push('"');
+                backslashes = 0;
+            }
+            _ => {
+                quoted.push_str(&"\\".repeat(backslashes));
+                backslashes = 0;
+                quoted.push(ch);
+            }
+        }
+    }
+    quoted.push_str(&"\\".repeat(backslashes * 2));
+    quoted.push('"');
+    quoted
+}
+
+/// 以系統管理員身分（UAC）開新外部視窗；提權 process 無法嵌回 panel。
+/// 使用者取消 UAC 視為成功（不報錯）。
+#[tauri::command]
+pub fn terminal_open_elevated(profile_id: String, cwd: Option<String>) -> AppResult<()> {
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (profile_id, cwd);
+        Err(AppError::new(
+            "TERMINAL_ELEVATED_UNSUPPORTED",
+            "elevated terminal is Windows only",
+        ))
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use windows::core::{w, PCWSTR};
+        use windows::Win32::UI::Shell::ShellExecuteW;
+        use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+        let profile = resolve_profile(Some(&profile_id))
+            .filter(|profile| profile.can_elevate)
+            .ok_or_else(|| {
+                AppError::new(
+                    "TERMINAL_ELEVATED_UNSUPPORTED",
+                    format!("profile {profile_id} cannot be elevated"),
+                )
+            })?;
+        let cwd = cwd
+            .filter(|d| std::path::Path::new(d).is_dir())
+            .unwrap_or_else(|| {
+                std::env::var("USERPROFILE").unwrap_or_else(|_| r"C:\".into())
+            });
+
+        // 優先 Windows Terminal（wt.exe），沒有就直接開 shell 本身
+        let wt = find_on_path("wt.exe").or_else(|| {
+            let candidate = std::env::var_os("LOCALAPPDATA").map(|dir| {
+                std::path::PathBuf::from(dir).join(r"Microsoft\WindowsApps\wt.exe")
+            })?;
+            candidate.is_file().then_some(candidate)
+        });
+        let (file, params) = match wt {
+            Some(wt) => {
+                let mut params = format!("-d {}", quote_arg(&cwd));
+                params.push(' ');
+                params.push_str(&quote_arg(&profile.program));
+                for arg in &profile.args {
+                    params.push(' ');
+                    params.push_str(&quote_arg(arg));
+                }
+                (wt.to_string_lossy().into_owned(), params)
+            }
+            None => {
+                let params = profile
+                    .args
+                    .iter()
+                    .map(|arg| quote_arg(arg))
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                (profile.program.clone(), params)
+            }
+        };
+
+        let wide = |text: &str| -> Vec<u16> {
+            text.encode_utf16().chain(std::iter::once(0)).collect()
+        };
+        let file_wide = wide(&file);
+        let params_wide = wide(&params);
+        let cwd_wide = wide(&cwd);
+        let result = unsafe {
+            ShellExecuteW(
+                None,
+                w!("runas"),
+                PCWSTR(file_wide.as_ptr()),
+                PCWSTR(params_wide.as_ptr()),
+                PCWSTR(cwd_wide.as_ptr()),
+                SW_SHOWNORMAL,
+            )
+        };
+        if result.0 as isize > 32 {
+            return Ok(());
+        }
+        let error = std::io::Error::last_os_error();
+        // ERROR_CANCELLED：使用者在 UAC 按了取消，不吵人
+        if error.raw_os_error() == Some(1223) {
+            return Ok(());
+        }
+        Err(AppError::new(
+            "TERMINAL_ELEVATED_FAILED",
+            format!("{file}: {error}"),
+        ))
+    }
 }
 
 #[tauri::command]
@@ -363,6 +672,41 @@ mod tests {
         for port in &ports {
             assert!(!port.name.is_empty());
         }
+    }
+
+    #[test]
+    fn shell_profiles_detected_with_unique_ids() {
+        let profiles = super::detect_profiles();
+        for profile in &profiles {
+            eprintln!("profile: {} | {} | elevate={}", profile.id, profile.label, profile.can_elevate);
+        }
+        assert!(!profiles.is_empty(), "at least one shell profile");
+        let mut ids: Vec<&str> = profiles.iter().map(|p| p.id.as_str()).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), profiles.len(), "profile ids unique");
+        for profile in &profiles {
+            assert!(!profile.label.is_empty());
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn wsl_utf16_output_decodes() {
+        let text = "Ubuntu-26.04\r\ndocker-desktop\r\n";
+        let bytes: Vec<u8> = text.encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
+        assert_eq!(super::decode_utf16le(&bytes), text);
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn quote_arg_escapes_spaces_and_quotes() {
+        assert_eq!(super::quote_arg("-NoLogo"), "-NoLogo");
+        assert_eq!(
+            super::quote_arg(r"C:\Program Files\x.exe"),
+            r#""C:\Program Files\x.exe""#
+        );
+        assert_eq!(super::quote_arg("chcp 65001 >nul"), "\"chcp 65001 >nul\"");
     }
 
     #[test]
