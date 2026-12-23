@@ -514,6 +514,11 @@ class AppState {
   shellPanelHeight = $state(280);
   /** 終端機預設 shell profile id（null = 後端偵測的第一個） */
   shellDefaultProfile = $state<string | null>(null);
+  /** 終端機選取自動複製（PuTTY 式，預設開） */
+  shellCopyOnSelect = $state(true);
+  shellFontSize = $state(13);
+  /** cwd 同步模式：off / paneFollows / terminalFollows / bidirectional（預設關） */
+  shellCwdSyncMode = $state<"off" | "paneFollows" | "terminalFollows" | "bidirectional">("off");
   networkLocations = $state<NetworkLocation[]>([]);
   mountedNetworks = $state<Record<string, string>>({});
   networkStatus = $state<Record<string, NetworkStatus>>({});
@@ -676,6 +681,19 @@ class AppState {
     }
     if (typeof saved.shellDefaultProfile === "string" && saved.shellDefaultProfile) {
       this.shellDefaultProfile = saved.shellDefaultProfile;
+    }
+    if (typeof saved.shellCopyOnSelect === "boolean") {
+      this.shellCopyOnSelect = saved.shellCopyOnSelect;
+    }
+    if (typeof saved.shellFontSize === "number" && Number.isFinite(saved.shellFontSize)) {
+      this.shellFontSize = Math.max(8, Math.min(32, Math.round(saved.shellFontSize)));
+    }
+    if (
+      saved.shellCwdSyncMode === "paneFollows" ||
+      saved.shellCwdSyncMode === "terminalFollows" ||
+      saved.shellCwdSyncMode === "bidirectional"
+    ) {
+      this.shellCwdSyncMode = saved.shellCwdSyncMode;
     }
     this.panes = this.buildPanes(normalizeSnapshotPanes(saved.panes), savedPaths, home);
     const visibleCount = layoutCount(this.layout);
@@ -2463,6 +2481,21 @@ class AppState {
     this.saveSoon();
   }
 
+  setShellCopyOnSelect(enabled: boolean) {
+    this.shellCopyOnSelect = enabled;
+    this.saveSoon();
+  }
+
+  setShellFontSize(size: number) {
+    this.shellFontSize = Math.max(8, Math.min(32, Math.round(size)));
+    this.saveSoon();
+  }
+
+  setShellCwdSyncMode(mode: "off" | "paneFollows" | "terminalFollows" | "bidirectional") {
+    this.shellCwdSyncMode = mode;
+    this.saveSoon();
+  }
+
   toggleSidebar() {
     this.sidebarOpen = !this.sidebarOpen;
     this.saveSoon();
@@ -3703,6 +3736,9 @@ class AppState {
       shellPanelOpen: this.shellPanelOpen,
       shellPanelHeight: this.shellPanelHeight,
       shellDefaultProfile: this.shellDefaultProfile,
+      shellCopyOnSelect: this.shellCopyOnSelect,
+      shellFontSize: this.shellFontSize,
+      shellCwdSyncMode: this.shellCwdSyncMode,
       panes: this.panes.map((pane) => {
         const activeIndex = Math.max(
           0,

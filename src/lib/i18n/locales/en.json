@@ -521,7 +521,11 @@
     "TERMINAL_WRITE_FAILED": "Terminal write failed",
     "TERMINAL_RESIZE_FAILED": "Terminal resize failed",
     "TERMINAL_ELEVATED_UNSUPPORTED": "Administrator terminal is not supported for this shell",
-    "TERMINAL_ELEVATED_FAILED": "Failed to open administrator terminal: {message}"
+    "TERMINAL_ELEVATED_FAILED": "Failed to open administrator terminal: {message}",
+    "SERIAL_NOT_CONNECTED": "Serial port is not connected",
+    "SERIAL_LOG_FAILED": "Failed to open log file: {message}",
+    "SERIAL_CONTROL_FAILED": "Failed to set DTR/RTS: {message}",
+    "SERIAL_SEND_FAILED": "Failed to send file: {message}"
   },
   "drag": {
     "move": "Move",
@@ -566,6 +570,28 @@
     "defaultProfile": "Default",
     "setAsDefault": "Set as default",
     "openElevated": "{label} (Administrator)",
-    "elevatedHint": "Opens a new elevated window (UAC)"
+    "elevatedHint": "Opens a new elevated window (UAC)",
+    "search": "Search (Ctrl+F)",
+    "searchPlaceholder": "Search terminal…",
+    "searchPrev": "Previous match",
+    "searchNext": "Next match",
+    "searchClose": "Close search",
+    "split": "Split terminal",
+    "closePane": "Close split pane",
+    "copyOnSelect": "Copy on select",
+    "cwdSync": "Folder / terminal sync",
+    "syncOff": "Off",
+    "syncPaneFollows": "Folder follows terminal",
+    "syncTerminalFollows": "Terminal follows folder",
+    "syncBidirectional": "Bidirectional",
+    "cdToPane": "cd to current folder",
+    "syncUnsupported": "This shell has no reliable cwd/prompt reporting, so automatic sync is disabled for it. Use “cd to current folder” manually.",
+    "logStart": "Start log",
+    "logStop": "Stop log",
+    "logTimestamps": "Timestamps",
+    "sendFile": "Send file…",
+    "cancelSend": "Cancel",
+    "sendDone": "File sent",
+    "sendCancelled": "Send cancelled"
   }
 }

@@ -521,7 +521,11 @@
     "TERMINAL_WRITE_FAILED": "終端機寫入失敗",
     "TERMINAL_RESIZE_FAILED": "終端機調整大小失敗",
     "TERMINAL_ELEVATED_UNSUPPORTED": "此 Shell 不支援以系統管理員身分開啟",
-    "TERMINAL_ELEVATED_FAILED": "無法開啟系統管理員終端機：{message}"
+    "TERMINAL_ELEVATED_FAILED": "無法開啟系統管理員終端機：{message}",
+    "SERIAL_NOT_CONNECTED": "Serial 未連線",
+    "SERIAL_LOG_FAILED": "無法開啟 Log 檔：{message}",
+    "SERIAL_CONTROL_FAILED": "無法設定 DTR/RTS：{message}",
+    "SERIAL_SEND_FAILED": "傳送檔案失敗：{message}"
   },
   "drag": {
     "move": "移動",
@@ -566,6 +570,28 @@
     "defaultProfile": "預設",
     "setAsDefault": "設為預設",
     "openElevated": "{label}（系統管理員）",
-    "elevatedHint": "以系統管理員身分開新視窗（UAC）"
+    "elevatedHint": "以系統管理員身分開新視窗（UAC）",
+    "search": "搜尋（Ctrl+F）",
+    "searchPlaceholder": "搜尋終端機…",
+    "searchPrev": "上一個",
+    "searchNext": "下一個",
+    "searchClose": "關閉搜尋",
+    "split": "分割終端機",
+    "closePane": "關閉分割窗格",
+    "copyOnSelect": "選取自動複製",
+    "cwdSync": "窗格／終端機同步",
+    "syncOff": "關閉",
+    "syncPaneFollows": "窗格跟隨終端機",
+    "syncTerminalFollows": "終端機跟隨窗格",
+    "syncBidirectional": "雙向",
+    "cdToPane": "cd 到目前窗格路徑",
+    "syncUnsupported": "此 Shell 無法可靠回報 cwd／prompt 狀態，自動同步不啟用；請用手動「cd 到目前窗格路徑」。",
+    "logStart": "開始 Log",
+    "logStop": "停止 Log",
+    "logTimestamps": "時間戳",
+    "sendFile": "傳送檔案…",
+    "cancelSend": "取消傳送",
+    "sendDone": "檔案傳送完成",
+    "sendCancelled": "已取消傳送"
   }
 }
