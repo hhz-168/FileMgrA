@@ -474,6 +474,28 @@ type LoadOpts = {
   keepSelection?: boolean;
 };
 
+function sameListing(a: DirListing, b: DirListing): boolean {
+  if (a.path !== b.path || a.parent !== b.parent || a.truncated !== b.truncated) return false;
+  if (a.entries.length !== b.entries.length) return false;
+  for (let i = 0; i < a.entries.length; i++) {
+    const x = a.entries[i];
+    const y = b.entries[i];
+    if (
+      x.path !== y.path ||
+      x.name !== y.name ||
+      x.isDir !== y.isDir ||
+      x.isSymlink !== y.isSymlink ||
+      x.isHidden !== y.isHidden ||
+      x.size !== y.size ||
+      x.modified !== y.modified ||
+      x.extension !== y.extension
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 class AppState {
   ready = $state(false);
   locale = $state("zh-TW");
@@ -1054,6 +1076,13 @@ class AppState {
 
   /// 套用已載入的清單：更新路徑、選取、歷史與側邊欄監控
   private commitListing(tab: PaneTab, listing: DirListing, opts: LoadOpts) {
+    // 靜默重載（watcher）若內容沒變，保留舊 listing 物件：
+    // 換新物件會讓 entry identity 全變，連帶預覽 effect 反覆重跑（一直重整）。
+    if (opts.silent && tab.listing && sameListing(tab.listing, listing)) {
+      tab.loading = false;
+      tab.pendingPath = null;
+      return;
+    }
     tab.listing = listing;
     tab.path = listing.path;
     tab.address = listing.path;
