@@ -52,7 +52,6 @@
   let tabs = $state<ShellTab[]>([]);
   let activeTabId = $state<string | null>(null);
   let menuOpen = $state(false);
-  let syncMenuOpen = $state(false);
   let profiles = $state<ShellProfile[]>([]);
   let serialFormOpen = $state(false);
   let ports = $state<SerialPortInfo[]>([]);
@@ -83,10 +82,9 @@
   let listenersReady = $state(false);
   const pendingOutput = new Map<string, Uint8Array[]>();
   const pendingExit = new Set<string>();
-  // cwd 同步防迴圈：記錄自己觸發的變更，短時間內不反向觸發
-  let lastTerminalDrivenNav = { path: "", at: 0 };
-  let lastPaneDrivenCd = { path: "", at: 0 };
   let lastSeenPanePath = "";
+  // 終端機忙碌（程式執行中/打到一半）時先記下待跟隨的窗格路徑，回到 prompt 再 cd
+  let pendingCdPath = "";
 
   const activeTab = $derived(tabs.find((tab) => tab.id === activeTabId) ?? null);
   const activePane = $derived(
@@ -99,11 +97,7 @@
   );
   const elevatedProfiles = $derived(profiles.filter((profile) => profile.canElevate));
   const activeSerialUi = $derived(activePane ? serialUi[activePane.id] : undefined);
-  const syncMode = $derived(app.shellCwdSyncMode);
-  const paneFollows = $derived(syncMode === "paneFollows" || syncMode === "bidirectional");
-  const terminalFollows = $derived(
-    syncMode === "terminalFollows" || syncMode === "bidirectional"
-  );
+  const followPane = $derived(app.shellFollowPane);
   // 有 shell integration（OSC cwd/prompt 標記）的 profile；其餘不自動同步、不猜
   const integrationSupported = $derived(
     !!activePane &&
@@ -181,39 +175,27 @@
     return `cd '${windowsPath.replace(/'/g, "'\\''")}'`;
   }
 
-  // ---------- cwd 同步 ----------
-  async function onTerminalCwd(sessionId: string, rawPath: string) {
-    const windowsPath = toWindowsPath(rawPath);
-    meta(sessionId).cwd = windowsPath;
-    if (!paneFollows || activePane?.id !== sessionId) return;
-    const paneTab = app.getActiveTab();
-    if (!paneTab || paneTab.path === windowsPath) return;
-    // 自己剛送 cd 觸發的回報不要再反向導航（防迴圈）
-    if (lastPaneDrivenCd.path === windowsPath && Date.now() - lastPaneDrivenCd.at < 3000) return;
-    try {
-      const info = await api.getFileInfo(windowsPath);
-      if (!info.isDir) return;
-    } catch {
-      return; // 路徑不存在就不跳
-    }
-    lastTerminalDrivenNav = { path: windowsPath, at: Date.now() };
-    await app.navigate(paneTab, windowsPath);
+  // ---------- 終端機跟隨窗格 ----------
+  // OSC 7 / 9;9 回報的 cwd 只用來判斷「是否已在目標目錄」與 cd 是否執行成功，
+  // 不再反向導航窗格（窗格跟隨終端機已移除）。
+  function recordTerminalCwd(sessionId: string, rawPath: string) {
+    meta(sessionId).cwd = toWindowsPath(rawPath);
   }
 
-  function sendCdToActiveTerminal(manual: boolean) {
+  // 回傳 "sent" 已送出、"busy" 忙碌待補送、"skip" 不需/不能送
+  function sendCdToActiveTerminal(manual: boolean): "sent" | "busy" | "skip" {
     const pane = activePane;
     const target = app.getActiveTab()?.path;
-    if (!pane || pane.kind !== "shell" || !target) return;
+    if (!pane || pane.kind !== "shell" || !target) return "skip";
     const entry = meta(pane.id);
     if (!manual) {
-      // 自動送 cd 只在 shell integration 確認閒置於 prompt 且使用者沒打到一半時
-      if (!integrationSupported || !entry.promptReady || entry.userDirty) return;
-      if (entry.cwd === target) return;
-      if (lastTerminalDrivenNav.path === target && Date.now() - lastTerminalDrivenNav.at < 3000) {
-        return;
-      }
+      if (!integrationSupported) return "skip";
+      if (entry.cwd === target) return "skip";
+      // 自動送 cd 只在 shell integration 確認閒置於 prompt 且使用者沒打到一半時；
+      // 忙碌時由呼叫端記下 pending，回到 prompt 再補送，絕不注入執行中的程式。
+      if (!entry.promptReady || entry.userDirty) return "busy";
     }
-    lastPaneDrivenCd = { path: target, at: Date.now() };
+    pendingCdPath = "";
     entry.promptReady = false;
     const sentAt = Date.now();
     const command = cdCommand(pane, target);
@@ -237,16 +219,17 @@
         void api.terminalWrite(pane.id, "\r").catch(() => {});
       }, 700);
     })();
+    return "sent";
   }
 
-  // 窗格路徑變化 → 終端機跟隨（模式開啟時）
+  // 窗格路徑變化 → 終端機跟隨（開關開啟時）
   $effect(() => {
     const path = app.getActiveTab()?.path ?? "";
     if (!path || path === lastSeenPanePath) return;
     const first = lastSeenPanePath === "";
     lastSeenPanePath = path;
-    if (first || !terminalFollows || !app.shellPanelOpen) return;
-    sendCdToActiveTerminal(false);
+    if (first || !followPane || !app.shellPanelOpen) return;
+    if (sendCdToActiveTerminal(false) === "busy") pendingCdPath = path;
   });
 
   // ---------- 終端機建立 ----------
@@ -348,14 +331,14 @@
     term.parser.registerOscHandler(7, (data) => {
       try {
         const url = new URL(data);
-        void onTerminalCwd(pane.id, decodeURIComponent(url.pathname));
+        recordTerminalCwd(pane.id, decodeURIComponent(url.pathname));
       } catch {
         // 忽略無法解析的 OSC 7
       }
       return true;
     });
     term.parser.registerOscHandler(9, (data) => {
-      if (data.startsWith("9;")) void onTerminalCwd(pane.id, data.slice(2));
+      if (data.startsWith("9;")) recordTerminalCwd(pane.id, data.slice(2));
       return true;
     });
     term.parser.registerOscHandler(133, (data) => {
@@ -363,6 +346,11 @@
       if (data.startsWith("B")) {
         entry.promptReady = true;
         entry.userDirty = false;
+        // 忙碌期間窗格已切換：回到 prompt 後補送 cd 到最新窗格路徑
+        if (pendingCdPath && app.shellFollowPane && activePane?.id === pane.id) {
+          pendingCdPath = "";
+          sendCdToActiveTerminal(false);
+        }
       } else if (data.startsWith("A") || data.startsWith("C")) {
         entry.promptReady = false;
       }
@@ -777,7 +765,6 @@
   // ---------- 面板/選單 ----------
   async function toggleMenu() {
     menuOpen = !menuOpen;
-    syncMenuOpen = false;
     if (menuOpen) await loadProfiles();
   }
 
@@ -929,54 +916,33 @@
     <button
       type="button"
       class="icon-btn"
-      class:active-btn={syncMode !== "off"}
-      title={$t("shell.cwdSync")}
-      aria-label={$t("shell.cwdSync")}
+      class:active-btn={followPane}
+      aria-pressed={followPane}
+      title={activePane?.kind === "shell" && !integrationSupported
+        ? $t("shell.syncUnsupported")
+        : $t("shell.followPane")}
+      aria-label={$t("shell.followPane")}
       onclick={() => {
-        syncMenuOpen = !syncMenuOpen;
-        menuOpen = false;
+        const next = !followPane;
+        if (!next) pendingCdPath = "";
+        app.setShellFollowPane(next);
+        if (next && sendCdToActiveTerminal(false) === "busy") {
+          pendingCdPath = app.getActiveTab()?.path ?? "";
+        }
       }}
     >
       <Icon name="link" size={14} />
     </button>
-    {#if syncMenuOpen}
-      <button
-        type="button"
-        class="menu-backdrop"
-        aria-label={$t("shell.cwdSync")}
-        onclick={() => (syncMenuOpen = false)}
-      ></button>
-      <div class="sync-menu">
-        <div class="menu-heading">{$t("shell.cwdSync")}</div>
-        {#each [["off", "shell.syncOff"], ["paneFollows", "shell.syncPaneFollows"], ["terminalFollows", "shell.syncTerminalFollows"], ["bidirectional", "shell.syncBidirectional"]] as [mode, label] (mode)}
-          <button
-            type="button"
-            onclick={() => {
-              app.setShellCwdSyncMode(mode as typeof syncMode);
-              syncMenuOpen = false;
-            }}
-          >
-            <span class="check-slot">{syncMode === mode ? "✓" : ""}</span>
-            {$t(label)}
-          </button>
-        {/each}
-        <div class="menu-divider"></div>
-        <button
-          type="button"
-          disabled={!activePane || activePane.kind !== "shell"}
-          onclick={() => {
-            sendCdToActiveTerminal(true);
-            syncMenuOpen = false;
-          }}
-        >
-          <span class="check-slot"></span>
-          {$t("shell.cdToPane")}
-        </button>
-        {#if activePane?.kind === "shell" && !integrationSupported}
-          <p class="menu-note">{$t("shell.syncUnsupported")}</p>
-        {/if}
-      </div>
-    {/if}
+    <button
+      type="button"
+      class="icon-btn"
+      disabled={!activePane || activePane.kind !== "shell"}
+      title={$t("shell.cdToPane")}
+      aria-label={$t("shell.cdToPane")}
+      onclick={() => sendCdToActiveTerminal(true)}
+    >
+      <Icon name="folder" size={14} />
+    </button>
 
     <button
       type="button"
@@ -1615,66 +1581,11 @@
     cursor: default;
   }
 
-  .sync-menu {
-    position: absolute;
-    right: 120px;
-    top: 38px;
-    z-index: 30;
-    display: flex;
-    flex-direction: column;
-    min-width: 230px;
-    padding: 4px;
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    background: var(--bg-panel);
-    box-shadow: var(--shadow-md);
-    color: var(--text);
-  }
-
-  .sync-menu button {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 7px 10px;
-    border: none;
-    border-radius: 6px;
-    background: transparent;
-    color: var(--text);
-    font-size: 13px;
-    text-align: left;
-    cursor: pointer;
-  }
-
-  .sync-menu button:hover:not(:disabled) {
-    background: var(--bg-hover, rgba(127, 127, 127, 0.12));
-  }
-
-  .sync-menu button:disabled {
-    opacity: 0.4;
-    cursor: default;
-  }
-
-  .menu-heading {
-    font-size: 11px;
-    font-weight: 600;
-    letter-spacing: 0.06em;
-    text-transform: uppercase;
-    color: var(--text-muted);
-    padding: 6px 10px 2px;
-  }
-
   .check-slot {
     width: 14px;
     flex: none;
     text-align: center;
     color: var(--accent);
-  }
-
-  .menu-note {
-    font-size: 12px;
-    color: var(--text-muted);
-    margin: 4px 10px 6px;
-    line-height: 1.45;
   }
 
   .serial-toolbar {

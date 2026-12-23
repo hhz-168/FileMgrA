@@ -517,8 +517,8 @@ class AppState {
   /** 終端機選取自動複製（PuTTY 式，預設開） */
   shellCopyOnSelect = $state(true);
   shellFontSize = $state(13);
-  /** cwd 同步模式：off / paneFollows / terminalFollows / bidirectional（預設關） */
-  shellCwdSyncMode = $state<"off" | "paneFollows" | "terminalFollows" | "bidirectional">("off");
+  /** 終端機跟隨窗格：窗格切換目錄時自動 cd（預設關） */
+  shellFollowPane = $state(false);
   networkLocations = $state<NetworkLocation[]>([]);
   mountedNetworks = $state<Record<string, string>>({});
   networkStatus = $state<Record<string, NetworkStatus>>({});
@@ -688,12 +688,14 @@ class AppState {
     if (typeof saved.shellFontSize === "number" && Number.isFinite(saved.shellFontSize)) {
       this.shellFontSize = Math.max(8, Math.min(32, Math.round(saved.shellFontSize)));
     }
-    if (
-      saved.shellCwdSyncMode === "paneFollows" ||
+    if (typeof saved.shellFollowPane === "boolean") {
+      this.shellFollowPane = saved.shellFollowPane;
+    } else if (
+      // 舊版四模式遷移：含「終端機跟隨窗格」的模式視為開，其餘為關
       saved.shellCwdSyncMode === "terminalFollows" ||
       saved.shellCwdSyncMode === "bidirectional"
     ) {
-      this.shellCwdSyncMode = saved.shellCwdSyncMode;
+      this.shellFollowPane = true;
     }
     this.panes = this.buildPanes(normalizeSnapshotPanes(saved.panes), savedPaths, home);
     const visibleCount = layoutCount(this.layout);
@@ -2491,8 +2493,8 @@ class AppState {
     this.saveSoon();
   }
 
-  setShellCwdSyncMode(mode: "off" | "paneFollows" | "terminalFollows" | "bidirectional") {
-    this.shellCwdSyncMode = mode;
+  setShellFollowPane(on: boolean) {
+    this.shellFollowPane = on;
     this.saveSoon();
   }
 
@@ -3738,7 +3740,7 @@ class AppState {
       shellDefaultProfile: this.shellDefaultProfile,
       shellCopyOnSelect: this.shellCopyOnSelect,
       shellFontSize: this.shellFontSize,
-      shellCwdSyncMode: this.shellCwdSyncMode,
+      shellFollowPane: this.shellFollowPane,
       panes: this.panes.map((pane) => {
         const activeIndex = Math.max(
           0,
