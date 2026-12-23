@@ -4,6 +4,7 @@
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -22,6 +23,8 @@ enum SessionKind {
     },
     Serial {
         writer: Box<dyn serialport::SerialPort>,
+        log: Arc<Mutex<Option<SerialLog>>>,
+        send_cancel: Arc<AtomicBool>,
     },
 }
 
@@ -49,7 +52,8 @@ fn close_session(session: SessionKind) {
             let _ = child.kill();
             let _ = child.wait();
         }
-        SessionKind::Serial { writer } => {
+        SessionKind::Serial { writer, send_cancel, .. } => {
+            send_cancel.store(true, Ordering::Relaxed);
             drop(writer);
         }
     }
@@ -76,8 +80,70 @@ pub struct SerialPortInfo {
     pub description: String,
 }
 
+pub struct SerialLog {
+    file: std::fs::File,
+    timestamps: bool,
+    at_line_start: bool,
+}
+
+fn log_timestamp() -> String {
+    #[cfg(target_os = "windows")]
+    {
+        use windows::Win32::System::SystemInformation::GetLocalTime;
+        let t = unsafe { GetLocalTime() };
+        format!(
+            "[{:04}-{:02}-{:02} {:02}:{:02}:{:02}.{:03}] ",
+            t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond, t.wMilliseconds
+        )
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default();
+        let secs = now.as_secs() % 86400;
+        format!(
+            "[{:02}:{:02}:{:02}.{:03} UTC] ",
+            secs / 3600,
+            (secs / 60) % 60,
+            secs % 60,
+            now.subsec_millis()
+        )
+    }
+}
+
+impl SerialLog {
+    fn write_chunk(&mut self, chunk: &[u8]) {
+        if !self.timestamps {
+            let _ = self.file.write_all(chunk);
+            let _ = self.file.flush();
+            return;
+        }
+        for &byte in chunk {
+            if self.at_line_start {
+                let _ = self.file.write_all(log_timestamp().as_bytes());
+                self.at_line_start = false;
+            }
+            let _ = self.file.write_all(&[byte]);
+            if byte == b'\n' {
+                self.at_line_start = true;
+            }
+        }
+        let _ = self.file.flush();
+    }
+}
+
 /// 讀取迴圈：累積到 16KB 或 8ms 就送出一批，避免逐 byte 發事件。
-fn spawn_reader<R: Read + Send + 'static>(app: AppHandle, id: String, mut reader: R) {
+fn spawn_reader<R: Read + Send + 'static>(app: AppHandle, id: String, reader: R) {
+    spawn_reader_with_log(app, id, reader, None);
+}
+
+fn spawn_reader_with_log<R: Read + Send + 'static>(
+    app: AppHandle,
+    id: String,
+    mut reader: R,
+    log: Option<Arc<Mutex<Option<SerialLog>>>>,
+) {
     std::thread::spawn(move || {
         let mut buf = [0u8; 8192];
         let mut pending: Vec<u8> = Vec::new();
@@ -86,6 +152,13 @@ fn spawn_reader<R: Read + Send + 'static>(app: AppHandle, id: String, mut reader
             match reader.read(&mut buf) {
                 Ok(0) => break,
                 Ok(n) => {
+                    if let Some(log) = &log {
+                        if let Ok(mut guard) = log.lock() {
+                            if let Some(state) = guard.as_mut() {
+                                state.write_chunk(&buf[..n]);
+                            }
+                        }
+                    }
                     pending.extend_from_slice(&buf[..n]);
                     if pending.len() >= 16 * 1024 || last_flush.elapsed() >= Duration::from_millis(8)
                     {
@@ -136,6 +209,7 @@ struct ProfileDef {
     label: String,
     program: String,
     args: Vec<String>,
+    env: Vec<(String, String)>,
     can_elevate: bool,
     /// WSL 發行版名稱（cwd 需經 `wsl.exe --cd` 傳入）
     wsl_distro: Option<String>,
@@ -195,6 +269,12 @@ fn wsl_distros(wsl_exe: &std::path::Path) -> Vec<String> {
         .collect()
 }
 
+/// Shell integration：prompt 時回報 cwd（OSC 7 / OSC 9;9）與 prompt 標記（OSC 133 A/B），
+/// 供 cwd 雙向同步判斷「閒置於 prompt」。拿不到可靠標記的 shell 不注入、不猜。
+const POWERSHELL_HOOK: &str = "$global:__fmOrigPrompt=$function:prompt; function global:prompt { $p=$PWD.ProviderPath; if (-not $p) { $p=$PWD.Path }; $u='file:///'+($p -replace '\\\\','/'); [Console]::Write([char]27+']7;'+$u+[char]7); [Console]::Write([char]27+']133;A'+[char]7); $r=& $global:__fmOrigPrompt; [Console]::Write([char]27+']133;B'+[char]7); return $r }";
+const BASH_HOOK: &str = "printf '\\033]7;file://%s%s\\007\\033]133;A\\007' \"$HOSTNAME\" \"$PWD\"; printf '\\033]133;B\\007'";
+const CMD_PROMPT: &str = "$E]9;9;$P$E\\$E]133;A$E\\$P$G$E]133;B$E\\";
+
 fn detect_profiles() -> Vec<ProfileDef> {
     let mut profiles: Vec<ProfileDef> = Vec::new();
     #[cfg(target_os = "windows")]
@@ -209,7 +289,13 @@ fn detect_profiles() -> Vec<ProfileDef> {
                 id: "pwsh".into(),
                 label: "PowerShell".into(),
                 program: path.to_string_lossy().into_owned(),
-                args: vec!["-NoLogo".into()],
+                args: vec![
+                    "-NoLogo".into(),
+                    "-NoExit".into(),
+                    "-Command".into(),
+                    POWERSHELL_HOOK.into(),
+                ],
+                env: Vec::new(),
                 can_elevate: true,
                 wsl_distro: None,
             });
@@ -221,7 +307,13 @@ fn detect_profiles() -> Vec<ProfileDef> {
                 id: "powershell".into(),
                 label: "Windows PowerShell".into(),
                 program: powershell.to_string_lossy().into_owned(),
-                args: vec!["-NoLogo".into()],
+                args: vec![
+                    "-NoLogo".into(),
+                    "-NoExit".into(),
+                    "-Command".into(),
+                    POWERSHELL_HOOK.into(),
+                ],
+                env: Vec::new(),
                 can_elevate: true,
                 wsl_distro: None,
             });
@@ -234,6 +326,7 @@ fn detect_profiles() -> Vec<ProfileDef> {
                 label: "Command Prompt".into(),
                 program: cmd.to_string_lossy().into_owned(),
                 args: vec!["/K".into(), "chcp 65001 >nul".into()],
+                env: vec![("PROMPT".into(), CMD_PROMPT.into())],
                 can_elevate: true,
                 wsl_distro: None,
             });
@@ -252,6 +345,7 @@ fn detect_profiles() -> Vec<ProfileDef> {
                 label: "Git Bash".into(),
                 program: path.to_string_lossy().into_owned(),
                 args: vec!["--login".into(), "-i".into()],
+                env: vec![("PROMPT_COMMAND".into(), BASH_HOOK.into())],
                 can_elevate: false,
                 wsl_distro: None,
             });
@@ -265,6 +359,10 @@ fn detect_profiles() -> Vec<ProfileDef> {
                     label: format!("WSL: {distro}"),
                     program: wsl.to_string_lossy().into_owned(),
                     args: vec!["-d".into(), distro.clone()],
+                    env: vec![
+                        ("PROMPT_COMMAND".into(), BASH_HOOK.into()),
+                        ("WSLENV".into(), "PROMPT_COMMAND/u".into()),
+                    ],
                     can_elevate: false,
                     wsl_distro: Some(distro),
                 });
@@ -295,11 +393,17 @@ fn detect_profiles() -> Vec<ProfileDef> {
                 continue;
             }
             seen.push(name.clone());
+            let env = if name == "bash" {
+                vec![("PROMPT_COMMAND".into(), BASH_HOOK.into())]
+            } else {
+                Vec::new()
+            };
             profiles.push(ProfileDef {
                 id: format!("unix:{name}"),
                 label: name,
                 program: path,
                 args: vec!["-l".into()],
+                env,
                 can_elevate: false,
                 wsl_distro: None,
             });
@@ -310,6 +414,7 @@ fn detect_profiles() -> Vec<ProfileDef> {
                 label: "sh".into(),
                 program: "/bin/sh".into(),
                 args: vec!["-l".into()],
+                env: Vec::new(),
                 can_elevate: false,
                 wsl_distro: None,
             });
@@ -369,6 +474,9 @@ pub fn terminal_spawn_shell(
         }
     } else if let Some(dir) = &cwd {
         cmd.cwd(dir);
+    }
+    for (key, value) in &profile.env {
+        cmd.env(key, value);
     }
     if profile.id == "git-bash" {
         // 讓 Git Bash --login 停留在 cwd 而不是跳回 home
@@ -606,13 +714,172 @@ pub fn terminal_spawn_serial(
     let reader = opened
         .try_clone()
         .map_err(|e| AppError::new("SERIAL_OPEN_FAILED", format!("{port}: {e}")))?;
-    spawn_reader(app, id.clone(), reader);
-    state
-        .sessions
-        .lock()
-        .unwrap()
-        .insert(id, SessionKind::Serial { writer: opened });
+    let log: Arc<Mutex<Option<SerialLog>>> = Arc::new(Mutex::new(None));
+    spawn_reader_with_log(app, id.clone(), reader, Some(log.clone()));
+    state.sessions.lock().unwrap().insert(
+        id,
+        SessionKind::Serial {
+            writer: opened,
+            log,
+            send_cancel: Arc::new(AtomicBool::new(false)),
+        },
+    );
     Ok(())
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SendProgressEvent {
+    id: String,
+    sent: u64,
+    total: u64,
+    done: bool,
+    cancelled: bool,
+    error: Option<String>,
+}
+
+/// Serial log 存檔：path 為 Some 開始（append），None 停止。
+#[tauri::command]
+pub fn terminal_serial_set_log(
+    state: State<'_, Arc<TerminalState>>,
+    id: String,
+    path: Option<String>,
+    timestamps: bool,
+) -> AppResult<()> {
+    let map = state.sessions.lock().unwrap();
+    let Some(SessionKind::Serial { log, .. }) = map.get(&id) else {
+        return Err(AppError::new("SERIAL_NOT_CONNECTED", id));
+    };
+    let mut guard = log.lock().unwrap();
+    match path {
+        Some(path) => {
+            let file = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&path)
+                .map_err(|e| AppError::new("SERIAL_LOG_FAILED", format!("{path}: {e}")))?;
+            *guard = Some(SerialLog {
+                file,
+                timestamps,
+                at_line_start: true,
+            });
+        }
+        None => *guard = None,
+    }
+    Ok(())
+}
+
+/// Serial DTR/RTS 控制線開關。
+#[tauri::command]
+pub fn terminal_serial_set_control(
+    state: State<'_, Arc<TerminalState>>,
+    id: String,
+    dtr: Option<bool>,
+    rts: Option<bool>,
+) -> AppResult<()> {
+    let mut map = state.sessions.lock().unwrap();
+    let Some(SessionKind::Serial { writer, .. }) = map.get_mut(&id) else {
+        return Err(AppError::new("SERIAL_NOT_CONNECTED", id));
+    };
+    if let Some(level) = dtr {
+        writer
+            .write_data_terminal_ready(level)
+            .map_err(|e| AppError::new("SERIAL_CONTROL_FAILED", e.to_string()))?;
+    }
+    if let Some(level) = rts {
+        writer
+            .write_request_to_send(level)
+            .map_err(|e| AppError::new("SERIAL_CONTROL_FAILED", e.to_string()))?;
+    }
+    Ok(())
+}
+
+/// Serial 傳送檔案：背景串流送出，進度經 terminal-send-progress 事件回報，可取消。
+#[tauri::command]
+pub fn terminal_serial_send_file(
+    app: AppHandle,
+    state: State<'_, Arc<TerminalState>>,
+    id: String,
+    path: String,
+) -> AppResult<()> {
+    let (mut port, cancel) = {
+        let map = state.sessions.lock().unwrap();
+        let Some(SessionKind::Serial {
+            writer,
+            send_cancel,
+            ..
+        }) = map.get(&id)
+        else {
+            return Err(AppError::new("SERIAL_NOT_CONNECTED", id));
+        };
+        cancel_reset(send_cancel);
+        (
+            writer
+                .try_clone()
+                .map_err(|e| AppError::new("SERIAL_SEND_FAILED", e.to_string()))?,
+            send_cancel.clone(),
+        )
+    };
+    let total = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+    std::thread::spawn(move || {
+        let emit = |sent: u64, done: bool, cancelled: bool, error: Option<String>| {
+            let _ = app.emit(
+                "terminal-send-progress",
+                SendProgressEvent {
+                    id: id.clone(),
+                    sent,
+                    total,
+                    done,
+                    cancelled,
+                    error,
+                },
+            );
+        };
+        let mut file = match std::fs::File::open(&path) {
+            Ok(file) => file,
+            Err(e) => {
+                emit(0, true, false, Some(format!("{path}: {e}")));
+                return;
+            }
+        };
+        let mut sent: u64 = 0;
+        let mut buf = [0u8; 4096];
+        loop {
+            if cancel.load(Ordering::Relaxed) {
+                emit(sent, true, true, None);
+                return;
+            }
+            match file.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    if let Err(e) = port.write_all(&buf[..n]).and_then(|_| port.flush()) {
+                        emit(sent, true, false, Some(e.to_string()));
+                        return;
+                    }
+                    sent += n as u64;
+                    emit(sent, false, false, None);
+                }
+                Err(e) => {
+                    emit(sent, true, false, Some(e.to_string()));
+                    return;
+                }
+            }
+        }
+        emit(sent, true, false, None);
+    });
+    Ok(())
+}
+
+fn cancel_reset(cancel: &Arc<AtomicBool>) {
+    cancel.store(false, Ordering::Relaxed);
+}
+
+#[tauri::command]
+pub fn terminal_serial_cancel_send(state: State<'_, Arc<TerminalState>>, id: String) {
+    let map = state.sessions.lock().unwrap();
+    if let Some(SessionKind::Serial { send_cancel, .. }) = map.get(&id) {
+        send_cancel.store(true, Ordering::Relaxed);
+    }
 }
 
 #[tauri::command]
@@ -627,7 +894,7 @@ pub fn terminal_write(
     };
     let writer: &mut dyn Write = match session {
         SessionKind::Pty { writer, .. } => writer,
-        SessionKind::Serial { writer } => writer,
+        SessionKind::Serial { writer, .. } => writer,
     };
     writer
         .write_all(data.as_bytes())

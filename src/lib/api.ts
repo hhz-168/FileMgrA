@@ -140,6 +140,14 @@ export const api = {
   terminalListSerialPorts: () => invoke<SerialPortInfo[]>("terminal_list_serial_ports"),
   terminalSpawnSerial: (id: string, options: SerialOptions) =>
     invoke<void>("terminal_spawn_serial", { id, ...options }),
+  terminalSerialSetLog: (id: string, path: string | null, timestamps: boolean) =>
+    invoke<void>("terminal_serial_set_log", { id, path, timestamps }),
+  terminalSerialSetControl: (id: string, dtr: boolean | null, rts: boolean | null) =>
+    invoke<void>("terminal_serial_set_control", { id, dtr, rts }),
+  terminalSerialSendFile: (id: string, path: string) =>
+    invoke<void>("terminal_serial_send_file", { id, path }),
+  terminalSerialCancelSend: (id: string) =>
+    invoke<void>("terminal_serial_cancel_send", { id }),
   terminalWrite: (id: string, data: string) => invoke<void>("terminal_write", { id, data }),
   terminalResize: (id: string, cols: number, rows: number) =>
     invoke<void>("terminal_resize", { id, cols, rows }),
