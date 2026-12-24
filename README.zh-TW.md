@@ -25,6 +25,8 @@
 - **進階搜尋**：遞迴搜尋（背景執行、可取消）。Windows 上的 NTFS 磁碟透過類似 Everything 的 MFT 索引服務（`filemgr-searchd`）搜尋，在「電腦」檢視下搜尋會涵蓋所有本機磁碟。
 - **檔案操作**：新增資料夾、重新命名、複製 / 剪下 / 貼上、搬移至回收桶、永久刪除（含確認）、同名衝突處理（重新命名 / 覆蓋 / 跳過 / 全部套用）、背景進度顯示與取消。
 - **右鍵選單與啟動器**：目錄右鍵快速開啟終端機、以 VS Code / Cursor / Sublime / JetBrains 等外部程式開啟；自動偵測已安裝工具，並可自訂啟動器指令與路徑變數（`{path}`、`{dir}`、`{name}`）。
+- **內建終端機**：VS Code 式底部面板，支援 shell profiles（PowerShell／cmd／WSL／Git Bash）、分割窗格、終端機內搜尋與 PuTTY 式 Serial COM 連線。右鍵有選取時複製、沒選取時貼上；把檔案拖到終端機上會插入依 shell 跳脫的路徑，不會自動執行。
+- **解除鎖定（誰正在使用）**：檔案或資料夾右鍵可查看哪些程序正在占用（Windows Restart Manager、Linux `/proc`、macOS `lsof`），並可在二次確認後結束該程序，類似 PowerToys File Locksmith。
 - **網路磁碟**：支援 SMB 與 WebDAV 網路位置的儲存、掛載與卸載（macOS `osascript` / `mount_webdav`、Linux `gio` / GVFS、Windows UNC）。
 - **快速預覽**：文字檔、圖片（PNG / JPEG / GIF / WebP / BMP）、影片（MP4 / WebM / MOV 等）、音樂（MP3 / WAV / FLAC / M4A 等，含即時音波）與文件（PDF / Office），按 `Space` 快速預覽；影片與音樂可設定自動播放與循環播放。
 - **屬性檢視**：檔案 / 資料夾大小、時間、權限、連結目標等資訊。

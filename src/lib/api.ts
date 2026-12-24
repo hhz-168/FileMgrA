@@ -14,6 +14,7 @@ import type {
   DiskSpace,
   DriveInfo,
   FileInfo,
+  FileUsersResult,
   Launcher,
   LauncherInput,
   NetworkLocation,
@@ -22,6 +23,7 @@ import type {
   PreviewData,
   SearchOptions,
   SystemDirs,
+  TerminateFileUserResult,
 } from "./types";
 
 export interface SerialPortInfo {
@@ -97,6 +99,22 @@ export const api = {
   deletePermanent: (paths: string[]) => invoke<OpResult>("delete_permanent", { paths }),
   setFilePermissions: (paths: string[], mode: number) =>
     invoke<OpResult>("set_file_permissions", { paths, mode }),
+  findFileUsers: (paths: string[]) =>
+    invoke<FileUsersResult>("find_file_users", { paths }),
+  terminateFileUser: (
+    pid: number,
+    paths: string[],
+    expectedName: string | null,
+    expectedExecutablePath: string | null,
+    expectedStartToken: string | null
+  ) =>
+    invoke<TerminateFileUserResult>("terminate_file_user", {
+      pid,
+      paths,
+      expectedName,
+      expectedExecutablePath,
+      expectedStartToken,
+    }),
   checkConflicts: (sources: string[], destDir: string) =>
     invoke<ConflictInfo[]>("check_conflicts", { sources, destDir }),
   copyFiles: (opId: string, sources: string[], destDir: string, policy: string) =>

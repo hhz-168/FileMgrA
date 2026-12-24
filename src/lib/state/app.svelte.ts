@@ -69,6 +69,7 @@ import {
   sortEntries,
   windowsDriveLetter,
 } from "$lib/utils";
+import { resolveShellCopyOnSelect } from "$lib/terminalRightClick";
 
 const t = (key: string, values?: TranslationValues): string => {
   const fn = get(tStore);
@@ -522,6 +523,8 @@ class AppState {
   undoStack = $state<UndoAction[]>([]);
   dragActive = $state(false);
   dragHoverDir = $state<string | null>(null);
+  /** 內部 pointer 拖曳目前懸停的終端機 pane id（放開時插入路徑） */
+  dragHoverTerminalId = $state<string | null>(null);
   dragGhost = $state<{
     x: number;
     y: number;
@@ -531,6 +534,8 @@ class AppState {
   /** 目前懸停目標的預設動作（同磁碟 → move，否則 copy；解析中為 null），由後端判斷 */
   dragDefaultKind = $state<"copy" | "move" | null>(null);
   externalDropDir = $state<string | null>(null);
+  /** 系統外部拖曳（Explorer/Finder）目前懸停的終端機 pane id */
+  externalDropTerminalId = $state<string | null>(null);
   systemDirs = $state<SystemDirs | null>(null);
   drives = $state<DriveInfo[]>([]);
   launchers = $state<Launcher[]>([]);
@@ -539,12 +544,18 @@ class AppState {
   shellPanelHeight = $state(280);
   /** 終端機預設 shell profile id（null = 後端偵測的第一個） */
   shellDefaultProfile = $state<string | null>(null);
-  /** 終端機選取自動複製（PuTTY 式，預設開） */
-  shellCopyOnSelect = $state(true);
+  /** 終端機選取自動複製（PuTTY 式，預設關；右鍵複製/貼上為預設行為） */
+  shellCopyOnSelect = $state(false);
+  /** 舊版預設開啟的 copy-on-select 已一次性遷移為關閉 */
+  shellCopyOnSelectDefaultOffV1 = $state(true);
+  private shellCopyOnSelectMigrationPending = false;
   shellFontSize = $state(13);
   /** 右鍵「在終端機中開啟」請求：ShellPanel 監聽後在 panel 新增分頁 */
   shellOpenRequest = $state<{ dir: string; seq: number } | null>(null);
   private shellOpenSeq = 0;
+  /** 拖放路徑到指定終端機 pane：ShellPanel 監聽後插入輸入（不執行） */
+  shellDropRequest = $state<{ paneId: string; paths: string[]; seq: number } | null>(null);
+  private shellDropSeq = 0;
   networkLocations = $state<NetworkLocation[]>([]);
   mountedNetworks = $state<Record<string, string>>({});
   networkStatus = $state<Record<string, NetworkStatus>>({});
@@ -712,9 +723,13 @@ class AppState {
     if (typeof saved.shellDefaultProfile === "string" && saved.shellDefaultProfile) {
       this.shellDefaultProfile = saved.shellDefaultProfile;
     }
-    if (typeof saved.shellCopyOnSelect === "boolean") {
-      this.shellCopyOnSelect = saved.shellCopyOnSelect;
-    }
+    const copyOnSelect = resolveShellCopyOnSelect(
+      saved.shellCopyOnSelect,
+      saved.shellCopyOnSelectDefaultOffV1
+    );
+    this.shellCopyOnSelect = copyOnSelect.enabled;
+    this.shellCopyOnSelectDefaultOffV1 = true;
+    this.shellCopyOnSelectMigrationPending = copyOnSelect.migrationPending;
     if (typeof saved.shellFontSize === "number" && Number.isFinite(saved.shellFontSize)) {
       this.shellFontSize = Math.max(8, Math.min(32, Math.round(saved.shellFontSize)));
     }
@@ -735,6 +750,10 @@ class AppState {
 
     await this.listenEvents();
     this.ready = true;
+    if (this.shellCopyOnSelectMigrationPending) {
+      this.shellCopyOnSelectMigrationPending = false;
+      this.saveSoon();
+    }
 
     await Promise.all(this.visiblePanes().map((pane) => this.ensurePaneLoaded(pane)));
     this.syncWatchers();
@@ -794,22 +813,33 @@ class AppState {
         await getCurrentWebview().onDragDropEvent((event) => {
           if (event.payload.type === "leave") {
             this.externalDropDir = null;
+            this.externalDropTerminalId = null;
             return;
           }
           const scale = window.devicePixelRatio || 1;
           const x = event.payload.position.x / scale;
           const y = event.payload.position.y / scale;
           const element = document.elementFromPoint(x, y);
+          const terminalHolder = element?.closest(
+            "[data-terminal-drop-id]"
+          ) as HTMLElement | null;
+          const terminalId = terminalHolder?.dataset.terminalDropId || "";
           const holder = element?.closest("[data-drop-dir]") as HTMLElement | null;
-          const dest = holder?.dataset.dropDir || "";
+          const dest = terminalId ? "" : holder?.dataset.dropDir || "";
           if (event.payload.type === "drop") {
             this.externalDropDir = null;
+            this.externalDropTerminalId = null;
+            if (terminalId && event.payload.paths.length > 0) {
+              this.requestShellDrop(terminalId, event.payload.paths);
+              return;
+            }
             const target = dest || this.getActiveTab()?.path || "";
             if (target && event.payload.paths.length > 0) {
               void this.importDropped(event.payload.paths, target);
             }
             return;
           }
+          this.externalDropTerminalId = terminalId || null;
           this.externalDropDir = dest || null;
         })
       );
@@ -2129,6 +2159,7 @@ class AppState {
     this.dragSourcePaneId = sourcePaneId;
     this.dragActive = true;
     this.dragHoverDir = null;
+    this.dragHoverTerminalId = null;
     this.dragDefaultKind = null;
   }
 
@@ -2171,11 +2202,23 @@ class AppState {
    * - 同資料夾：僅 Ctrl／Alt 為 copy，其餘 none（放開不會動作）
    * - 異資料夾：Ctrl／Alt → copy；Shift → move；其餘依後端預設（解析完成前為 none，避免誤閃）
    */
+  /** 內部拖曳懸停終端機：放開時插入路徑，不做檔案傳輸 */
+  setDragHoverTerminal(paneId: string | null) {
+    if (paneId === this.dragHoverTerminalId) return;
+    this.dragHoverTerminalId = paneId;
+    if (paneId) {
+      this.dragHoverDir = null;
+      this.dragDefaultKind = null;
+      this.dragDefaultSeq++;
+    }
+  }
+
   dragModeFor(ev: {
     ctrlKey: boolean;
     altKey: boolean;
     shiftKey: boolean;
   }): "copy" | "move" | "none" {
+    if (this.dragHoverTerminalId) return "copy";
     if (!this.dragHoverDir) return "none";
     if (this.isHoveringSameFolder(this.dragHoverDir)) {
       return ev.ctrlKey || ev.altKey ? "copy" : "none";
@@ -2193,7 +2236,8 @@ class AppState {
     }
     const target = count === 1 ? basename(this.dragPaths[0]) : t("drag.items", { count });
     let prefix: string | null = null;
-    if (mode === "copy") prefix = t("drag.copy");
+    if (this.dragHoverTerminalId) prefix = t("drag.insertTerminal");
+    else if (mode === "copy") prefix = t("drag.copy");
     else if (mode === "move") prefix = t("drag.move");
     else if (this.isHoveringSameFolder(this.dragHoverDir)) prefix = t("drag.sameFolder");
     else if (!this.dragHoverDir) prefix = t("drag.cannotDrop");
@@ -2206,6 +2250,7 @@ class AppState {
     this.dragSourcePaneId = null;
     this.dragActive = false;
     this.dragHoverDir = null;
+    this.dragHoverTerminalId = null;
     this.dragDefaultKind = null;
     this.dragDefaultSeq++;
     this.dragGhost = null;
@@ -2250,6 +2295,20 @@ class AppState {
       copy = (await this.resolveDefaultTransferKind(paths, targetDir)) === "copy";
     }
     await this.performTransfer(copy ? "copy" : "move", paths, targetDir);
+  }
+
+  /** 要求 ShellPanel 把路徑插入指定終端機 pane 的輸入（不自動執行） */
+  requestShellDrop(paneId: string, paths: string[]) {
+    const unique = [...new Set(paths)];
+    if (!paneId || unique.length === 0) return;
+    this.shellDropRequest = { paneId, paths: unique, seq: ++this.shellDropSeq };
+  }
+
+  /** 內部拖曳放開在終端機上：結束拖曳並送出插入請求 */
+  dropPathsOnTerminal(paneId: string) {
+    const paths = [...this.dragPaths];
+    this.endPathDrag();
+    this.requestShellDrop(paneId, paths);
   }
 
   async importDropped(paths: string[], destDir: string) {
@@ -2548,6 +2607,7 @@ class AppState {
 
   setShellCopyOnSelect(enabled: boolean) {
     this.shellCopyOnSelect = enabled;
+    this.shellCopyOnSelectDefaultOffV1 = true;
     this.saveSoon();
   }
 
@@ -3334,6 +3394,7 @@ class AppState {
           action: () => void this.reveal(entry.path),
         },
         { type: "separator" },
+        this.fileUsersMenuItem([entry.path]),
         {
           label: t("context.properties"),
           icon: "info",
@@ -3415,6 +3476,7 @@ class AppState {
       icon: "folder-open",
       action: () => void this.reveal(primary.path),
     });
+    items.push(this.fileUsersMenuItem([...selectedPaths]));
     items.push({ type: "separator" });
 
     if (targets.length === 1 && !primary.isDir) {
@@ -3572,6 +3634,7 @@ class AppState {
         icon: "folder-open",
         action: () => void this.reveal(tab.path),
       },
+      this.fileUsersMenuItem([tab.path]),
       ...(isWindows()
         ? [
             {
@@ -3748,6 +3811,24 @@ class AppState {
     this.dialog = { type: "permissions", paths };
   }
 
+  /// 「誰正在使用」：遠端虛擬路徑（SFTP／SMB URL／電腦檢視）不掃描本機同名路徑
+  openFileUsers(paths: string[]) {
+    if (paths.length === 0) return;
+    if (paths.some((path) => /^(?:sftp|smb|webdav|computer):\/\//i.test(path.trim()))) {
+      this.toast("error", t("toast.fileUsersRemoteUnsupported"), 6000);
+      return;
+    }
+    this.dialog = { type: "fileUsers", paths: [...paths] };
+  }
+
+  private fileUsersMenuItem(paths: string[]): MenuItem {
+    return {
+      label: t(isWindows() ? "context.fileUsersWindows" : "context.fileUsersUnix"),
+      icon: "unlock",
+      action: () => this.openFileUsers(paths),
+    };
+  }
+
   // ---------- 提示訊息 ----------
   toast(kind: Toast["kind"], message: string, timeout = 4500) {
     const id = newId("toast");
@@ -3808,6 +3889,7 @@ class AppState {
       shellPanelHeight: this.shellPanelHeight,
       shellDefaultProfile: this.shellDefaultProfile,
       shellCopyOnSelect: this.shellCopyOnSelect,
+      shellCopyOnSelectDefaultOffV1: this.shellCopyOnSelectDefaultOffV1,
       shellFontSize: this.shellFontSize,
       panes: this.panes.map((pane) => {
         const activeIndex = Math.max(

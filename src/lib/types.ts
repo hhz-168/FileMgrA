@@ -383,6 +383,39 @@ export type MenuItem =
       type: "separator";
     };
 
+export type FileUserHit = {
+  path: string | null;
+  accessMode: string | null;
+  kind: string;
+  deleted: boolean;
+};
+
+export type FileUserProcess = {
+  pid: number;
+  name: string;
+  user: string | null;
+  executablePath: string | null;
+  startToken: string | null;
+  hits: FileUserHit[];
+  canTerminate: boolean;
+  terminateBlockedReason: string | null;
+};
+
+export type FileUsersResult = {
+  platform: string;
+  processes: FileUserProcess[];
+  inputPathCount: number;
+  checkedPathCount: number;
+  truncated: boolean;
+  inaccessibleProcessCount: number;
+  warnings: string[];
+};
+
+export type TerminateFileUserResult = {
+  pid: number;
+  status: string;
+};
+
 export type DialogState =
   | { type: "confirm"; title: string; message: string; confirmLabel?: string; danger?: boolean }
   | {
@@ -404,6 +437,7 @@ export type DialogState =
       confirmLabel?: string;
     }
   | { type: "properties"; path: string }
+  | { type: "fileUsers"; paths: string[] }
   | { type: "permissions"; paths: string[] }
   | { type: "launchers" }
   | { type: "snapshots" }

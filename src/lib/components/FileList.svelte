@@ -486,7 +486,7 @@
     pendingDrag = null;
     pointerDragging = false;
     removePointerDragListeners();
-    document.body.classList.remove("dragging-files");
+    document.body.classList.remove("dragging-files", "drag-over-terminal");
     suppressClick = true;
     setTimeout(() => {
       suppressClick = false;
@@ -523,7 +523,15 @@
       }
     }
     const element = document.elementFromPoint(event.clientX, event.clientY);
-    const holder = element?.closest("[data-drop-dir]") as HTMLElement | null;
+    const terminalHolder = element?.closest(
+      "[data-terminal-drop-id]"
+    ) as HTMLElement | null;
+    const terminalId = terminalHolder?.dataset.terminalDropId ?? null;
+    app.setDragHoverTerminal(terminalId);
+    document.body.classList.toggle("drag-over-terminal", Boolean(terminalId));
+    const holder = terminalId
+      ? null
+      : (element?.closest("[data-drop-dir]") as HTMLElement | null);
     app.setDragHover(holder?.dataset.dropDir ?? null);
     app.updateDragGhost(event.clientX, event.clientY, app.dragModeFor(event));
   }
@@ -538,7 +546,7 @@
     removePointerDragListeners();
     if (thumbTimer) clearTimeout(thumbTimer);
     if (typeTimer) clearTimeout(typeTimer);
-    document.body.classList.remove("dragging-files");
+    document.body.classList.remove("dragging-files", "drag-over-terminal");
     if (pointerDragging) app.endPathDrag();
   });
 
@@ -547,7 +555,7 @@
     const wasDragging = pointerDragging;
     pendingDrag = null;
     pointerDragging = false;
-    document.body.classList.remove("dragging-files");
+    document.body.classList.remove("dragging-files", "drag-over-terminal");
     removePointerDragListeners();
     if (!drag || !wasDragging) {
       if (wasDragging) app.endPathDrag();
@@ -556,13 +564,21 @@
     // 修飾鍵強制動作：Ctrl／Alt → 複製，Shift → 移動；未按則依後端判斷的預設（同磁碟移動、異磁碟複製）
     const forced = event.ctrlKey || event.altKey ? true : event.shiftKey ? false : null;
     const element = document.elementFromPoint(event.clientX, event.clientY);
-    const holder = element?.closest("[data-drop-dir]") as HTMLElement | null;
+    const terminalHolder = element?.closest(
+      "[data-terminal-drop-id]"
+    ) as HTMLElement | null;
+    const terminalId = terminalHolder?.dataset.terminalDropId ?? "";
+    const holder = terminalId
+      ? null
+      : (element?.closest("[data-drop-dir]") as HTMLElement | null);
     const targetDir = holder?.dataset.dropDir ?? "";
     suppressClick = true;
     setTimeout(() => {
       suppressClick = false;
     }, 0);
-    if (targetDir) {
+    if (terminalId) {
+      app.dropPathsOnTerminal(terminalId);
+    } else if (targetDir) {
       void app.dropPathsInto(targetDir, drag.sourcePaneId, forced);
     } else {
       app.endPathDrag();
@@ -843,6 +859,11 @@
 
   :global(body.dragging-files) {
     cursor: grabbing !important;
+  }
+
+  :global(body.dragging-files.drag-over-terminal),
+  :global(body.dragging-files.drag-over-terminal *) {
+    cursor: copy !important;
   }
 
   .file-list.drop-root {
