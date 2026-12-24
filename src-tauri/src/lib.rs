@@ -46,6 +46,8 @@ pub fn run() {
             commands::fs::default_transfer_kind,
             commands::fs::cancel_operation,
             commands::fs::set_file_permissions,
+            commands::file_users::find_file_users,
+            commands::file_users::terminate_file_user,
             commands::search::search_files,
             commands::search::cancel_search,
             commands::launchers::list_launchers,

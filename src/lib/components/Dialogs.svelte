@@ -3,6 +3,7 @@
   import ConfirmDialog from "./dialogs/ConfirmDialog.svelte";
   import CompareDialog from "./dialogs/CompareDialog.svelte";
   import ConflictDialog from "./dialogs/ConflictDialog.svelte";
+  import FileUsersDialog from "./dialogs/FileUsersDialog.svelte";
   import LaunchersDialog from "./dialogs/LaunchersDialog.svelte";
   import NetworkDialog from "./dialogs/NetworkDialog.svelte";
   import PermissionsDialog from "./dialogs/PermissionsDialog.svelte";
@@ -48,6 +49,8 @@
       destDir={app.dialog.destDir}
       kind={app.dialog.kind}
     />
+  {:else if app.dialog.type === "fileUsers"}
+    <FileUsersDialog paths={app.dialog.paths} />
   {:else if app.dialog.type === "properties"}
     <PropertiesDialog path={app.dialog.path} />
   {:else if app.dialog.type === "permissions"}

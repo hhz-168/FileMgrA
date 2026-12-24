@@ -267,3 +267,56 @@ pub struct ClipboardFiles {
     pub paths: Vec<String>,
     pub cut: bool,
 }
+
+
+/// 「誰正在使用」掃描命中的單一檔案／目錄
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileUserHit {
+    /// 命中的確切路徑；Restart Manager 只回報程序、無法對應確切檔案時為 None
+    pub path: Option<String>,
+    /// read / write / readWrite / append；平台無法提供時為 None
+    pub access_mode: Option<String>,
+    /// openFile / directory / cwd / executable / mappedFile / reported
+    pub kind: String,
+    /// 已刪除但仍被程序開啟（Unix）
+    pub deleted: bool,
+}
+
+/// 正在使用目標檔案／目錄的程序
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileUserProcess {
+    pub pid: u32,
+    pub name: String,
+    pub user: Option<String>,
+    pub executable_path: Option<String>,
+    /// 程序啟動身分 token（防 PID reuse），格式依平台而異
+    pub start_token: Option<String>,
+    pub hits: Vec<FileUserHit>,
+    pub can_terminate: bool,
+    /// self / systemProcess / criticalProcess
+    pub terminate_blocked_reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileUsersResult {
+    /// windows / linux / macos
+    pub platform: String,
+    pub processes: Vec<FileUserProcess>,
+    pub input_path_count: usize,
+    pub checked_path_count: usize,
+    pub truncated: bool,
+    pub inaccessible_process_count: usize,
+    /// 警告代碼，前端依代碼顯示在地化說明
+    pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TerminateFileUserResult {
+    pub pid: u32,
+    /// terminated / signalSent / alreadyExited / stillRunning
+    pub status: String,
+}

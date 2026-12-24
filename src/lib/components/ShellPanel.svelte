@@ -11,6 +11,12 @@
   import "@xterm/xterm/css/xterm.css";
   import { api, toAppError, type SerialPortInfo, type ShellProfile } from "$lib/api";
   import { app } from "$lib/state/app.svelte";
+  import { decideTerminalRightClick } from "$lib/terminalRightClick";
+  import {
+    formatTerminalDropPaths,
+    terminalDropKindForProfile,
+  } from "$lib/terminalDropPaths";
+  import { isWindowsOs } from "$lib/utils";
   import Icon from "./Icon.svelte";
 
   type PaneKind = "shell" | "serial";
@@ -157,12 +163,63 @@
   }
 
   async function pasteInto(sessionId: string) {
+    const entry = terminals.get(sessionId);
+    if (!entry) return;
+    const pane = tabs
+      .flatMap((tab) => tab.panes)
+      .find((item) => item.id === sessionId);
+    if (pane?.exited) {
+      app.toast("error", $t("shell.dropExited"));
+      entry.term.focus();
+      return;
+    }
     try {
       const text = await readText();
-      if (text) terminals.get(sessionId)?.term.paste(text);
+      if (text) entry.term.paste(text);
     } catch {
-      // 剪貼簿無文字時忽略
+      app.toast("error", $t("shell.pasteFailed"));
     }
+    entry.term.focus();
+  }
+
+  /** 檔案拖放到終端機：插入格式化路徑與尾隨空格，不自動執行 */
+  function insertDroppedPaths(paneId: string, paths: string[]) {
+    const tab = tabs.find((item) => item.panes.some((pane) => pane.id === paneId));
+    const pane = tab?.panes.find((item) => item.id === paneId);
+    const entry = terminals.get(paneId);
+    if (!tab || !pane || !entry) return;
+    activatePane(tab.id, pane.id);
+    if (pane.exited) {
+      app.toast("error", $t("shell.dropExited"));
+      entry.term.focus();
+      return;
+    }
+    const kind =
+      pane.kind === "serial"
+        ? "serial"
+        : terminalDropKindForProfile(pane.profileId ?? defaultProfile?.id, isWindowsOs());
+    const result = formatTerminalDropPaths(paths, kind);
+    if (result.unsupported.length > 0) {
+      app.toast(
+        "error",
+        $t("shell.dropUnsupported", { values: { count: result.unsupported.length } })
+      );
+    }
+    if (result.text) entry.term.paste(result.text);
+    entry.term.focus();
+  }
+
+  async function copySelectionAndClear(term: Terminal) {
+    const selection = term.getSelection();
+    if (!selection) return;
+    try {
+      await writeText(selection);
+      term.clearSelection();
+    } catch {
+      // 複製失敗時保留選取，讓使用者還能重試
+      app.toast("error", $t("shell.copyFailed"));
+    }
+    term.focus();
   }
 
   function adjustFontSize(delta: number) {
@@ -238,9 +295,9 @@
         void openSearch();
         return false;
       }
-      if (key === "c" && term.hasSelection()) {
-        // 有選取：Ctrl+C 複製；無選取：放行送中斷（VS Code 作法）
-        void writeText(term.getSelection()).catch(() => {});
+      if (key === "c" && (event.shiftKey || term.hasSelection())) {
+        // Ctrl+Shift+C 複製；Ctrl+C 有選取時複製，無選取放行送中斷
+        void copySelectionAndClear(term);
         return false;
       }
       if (key === "v") {
@@ -263,7 +320,14 @@
     });
     host.addEventListener("contextmenu", (event) => {
       event.preventDefault();
-      void pasteInto(pane.id);
+      const action = decideTerminalRightClick({
+        hasSelection: term.hasSelection(),
+        mouseTrackingMode: term.modes.mouseTrackingMode,
+        shiftKey: event.shiftKey,
+      });
+      // mouse tracking 程式（vim/tmux）擁有 plain 右鍵；Shift+右鍵才複製/貼上
+      if (action === "copy") void copySelectionAndClear(term);
+      else if (action === "paste") void pasteInto(pane.id);
     });
     terminals.set(pane.id, { term, fit, search, lastCols: 0, lastRows: 0 });
     const buffered = pendingOutput.get(pane.id);
@@ -684,6 +748,15 @@
     })();
   });
 
+  let lastDropRequestSeq = 0;
+  $effect(() => {
+    const request = app.shellDropRequest;
+    if (!request || request.seq === lastDropRequestSeq) return;
+    lastDropRequestSeq = request.seq;
+    insertDroppedPaths(request.paneId, request.paths);
+    if (app.shellDropRequest?.seq === request.seq) app.shellDropRequest = null;
+  });
+
   $effect(() => {
     if (listenersReady && app.shellPanelOpen && tabs.length === 0 && !serialFormOpen && !app.shellOpenRequest) {
       // Wait for profiles so the saved/default profile is resolved
@@ -1001,6 +1074,9 @@
           <div
             class="term-pane"
             class:pane-active={pane.id === tab.activePaneId && tab.panes.length > 1}
+            class:drop-target={app.dragHoverTerminalId === pane.id ||
+              app.externalDropTerminalId === pane.id}
+            data-terminal-drop-id={pane.id}
             style={tab.panes.length > 1
               ? `flex: 0 0 calc(${index === 0 ? tab.splitRatio * 100 : (1 - tab.splitRatio) * 100}% - 2px)`
               : "flex: 1"}
@@ -1399,6 +1475,21 @@
 
   .term-pane.pane-active {
     box-shadow: inset 0 0 0 1px var(--accent);
+  }
+
+  .term-pane.drop-target {
+    cursor: copy;
+  }
+
+  .term-pane.drop-target::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: 7;
+    pointer-events: none;
+    border: 2px solid var(--accent);
+    background: color-mix(in srgb, var(--accent) 16%, transparent);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 55%, transparent);
   }
 
   .term-host {

@@ -1,5 +1,6 @@
 pub mod clipboard;
 pub mod compare;
+pub mod file_users;
 pub mod fs;
 pub mod launchers;
 pub mod network;
