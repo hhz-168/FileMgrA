@@ -536,7 +536,10 @@
     "fileUsersTerminated": "Ended “{name}”",
     "fileUsersSignalSent": "Sent SIGTERM to “{name}”",
     "fileUsersAlreadyExited": "“{name}” has already exited",
-    "fileUsersStillRunning": "“{name}” is still exiting; refresh shortly"
+    "fileUsersStillRunning": "“{name}” is still exiting; refresh shortly",
+    "clipboardVirtualUnavailable": "Copied, but too many files or paths too long: remote desktop (RustDesk/AnyDesk) may not be able to paste; local paste still works",
+    "clipboardNoFiles": "No files to paste on the clipboard",
+    "clipboardVirtualSftpUnsupported": "Files from remote desktop cannot be pasted directly into an SFTP folder; paste to a local folder first"
   },
   "errors": {
     "NOT_FOUND": "File or directory not found",

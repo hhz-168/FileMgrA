@@ -31,6 +31,8 @@ pub fn run() {
             commands::system::dir_stats,
             commands::clipboard::write_file_clipboard,
             commands::clipboard::read_file_clipboard,
+            commands::clipboard::inspect_file_clipboard,
+            commands::clipboard::paste_virtual_clipboard,
             commands::shell_menu::show_windows_shell_menu,
             commands::compare::compare_files,
             commands::fs::list_dir,
@@ -91,6 +93,8 @@ pub fn run() {
         .run(|app_handle, event| {
             // app 結束時終止全部 shell process 並關閉 serial port
             if let tauri::RunEvent::Exit = event {
+                // 把 OLE 剪貼簿的 HGLOBAL 格式落地，app 關閉後 Explorer 仍可貼上
+                commands::clipboard::flush_clipboard();
                 use tauri::Manager;
                 if let Some(state) = app_handle.try_state::<Arc<TerminalState>>() {
                     state.kill_all();

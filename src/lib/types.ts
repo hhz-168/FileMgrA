@@ -200,6 +200,30 @@ export interface ClipboardFiles {
   cut: boolean;
 }
 
+export interface ClipboardVirtualEntry {
+  name: string;
+  relativePath: string;
+  isDir: boolean;
+  size: number | null;
+}
+
+export interface ClipboardInspection {
+  kind: "paths" | "virtual" | "none";
+  paths: string[];
+  cut: boolean;
+  entries: ClipboardVirtualEntry[];
+  conflicts: ConflictInfo[];
+  sequence: number | null;
+  totalBytes: number;
+  hasFileData: boolean;
+}
+
+export interface ClipboardWriteResult {
+  entryCount: number;
+  virtualAvailable: boolean;
+  warning: string | null;
+}
+
 export type ThemeId =
   | "system"
   | "light"

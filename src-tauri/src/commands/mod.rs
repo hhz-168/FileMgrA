@@ -1,4 +1,6 @@
 pub mod clipboard;
+#[cfg(target_os = "windows")]
+pub mod clipboard_windows;
 pub mod compare;
 pub mod file_users;
 pub mod fs;

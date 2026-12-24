@@ -268,6 +268,40 @@ pub struct ClipboardFiles {
     pub cut: bool,
 }
 
+/// 虛擬檔案剪貼簿（FileGroupDescriptorW/FileContents）中的單一項目
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClipboardVirtualEntry {
+    pub name: String,
+    pub relative_path: String,
+    pub is_dir: bool,
+    pub size: Option<u64>,
+}
+
+/// 系統剪貼簿檔案內容檢查結果：paths = 本機路徑（CF_HDROP 等），
+/// virtual = 虛擬檔案串流（RustDesk/AnyDesk/RDP），none = 無檔案資料。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClipboardInspection {
+    pub kind: String,
+    pub paths: Vec<String>,
+    pub cut: bool,
+    pub entries: Vec<ClipboardVirtualEntry>,
+    pub conflicts: Vec<ConflictInfo>,
+    pub sequence: Option<u32>,
+    pub total_bytes: u64,
+    pub has_file_data: bool,
+}
+
+/// 寫入系統剪貼簿的結果；virtual_available 為 false 時遠端桌面工具可能無法貼上
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClipboardWriteResult {
+    pub entry_count: usize,
+    pub virtual_available: bool,
+    pub warning: Option<String>,
+}
+
 
 /// 「誰正在使用」掃描命中的單一檔案／目錄
 #[derive(Debug, Clone, Serialize)]

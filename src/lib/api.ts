@@ -6,6 +6,8 @@ import { DirListingData } from "./types";
 import type {
   AppError,
   ClipboardFiles,
+  ClipboardInspection,
+  ClipboardWriteResult,
   ListFields,
   CompareResult,
   ConflictInfo,
@@ -138,8 +140,17 @@ export const api = {
   printFile: (path: string) => invoke<void>("print_file", { path }),
   revealInFileManager: (path: string) => invoke<void>("reveal_in_file_manager", { path }),
   writeFileClipboard: (paths: string[], cut: boolean) =>
-    invoke<void>("write_file_clipboard", { paths, cut }),
+    invoke<ClipboardWriteResult>("write_file_clipboard", { paths, cut }),
   readFileClipboard: () => invoke<ClipboardFiles | null>("read_file_clipboard"),
+  inspectFileClipboard: (destDir: string | null) =>
+    invoke<ClipboardInspection>("inspect_file_clipboard", { destDir }),
+  pasteVirtualClipboard: (
+    opId: string,
+    destDir: string,
+    policy: string,
+    sequence: number | null
+  ) =>
+    invoke<OpResult>("paste_virtual_clipboard", { opId, destDir, policy, sequence }),
   showWindowsShellMenu: (paths: string[], x: number, y: number) =>
     invoke<void>("show_windows_shell_menu", { paths, x, y }),
   startDrag: async (paths: string[]) => {
