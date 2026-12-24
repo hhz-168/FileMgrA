@@ -536,7 +536,10 @@
     "fileUsersTerminated": "已結束「{name}」",
     "fileUsersSignalSent": "已對「{name}」送出 SIGTERM",
     "fileUsersAlreadyExited": "「{name}」已結束",
-    "fileUsersStillRunning": "「{name}」仍在結束中，請稍後重新整理"
+    "fileUsersStillRunning": "「{name}」仍在結束中，請稍後重新整理",
+    "clipboardVirtualUnavailable": "已複製，但檔案太多或路徑太長，遠端桌面（RustDesk/AnyDesk）可能無法貼上；本機貼上不受影響",
+    "clipboardNoFiles": "剪貼簿裡沒有可貼上的檔案",
+    "clipboardVirtualSftpUnsupported": "遠端桌面傳來的檔案不能直接貼到 SFTP 資料夾，請先貼到本機資料夾"
   },
   "errors": {
     "NOT_FOUND": "找不到檔案或目錄",

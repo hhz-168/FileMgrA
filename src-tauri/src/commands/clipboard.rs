@@ -1,6 +1,11 @@
 use crate::error::{AppError, AppResult};
-use crate::models::ClipboardFiles;
-use std::path::Path;
+use crate::models::{
+    ClipboardFiles, ClipboardInspection, ClipboardWriteResult, OpProgress, OpResult,
+};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
+use tauri::{AppHandle, Emitter, State};
 
 #[cfg(target_os = "macos")]
 mod platform {
@@ -11,7 +16,11 @@ mod platform {
 
     const CUT_TYPE: &str = "com.filemgra.cut";
 
-    pub fn write(paths: &[String], cut: bool) -> Result<(), String> {
+    pub fn write(
+        paths: &[String],
+        cut: bool,
+    ) -> Result<crate::models::ClipboardWriteResult, String> {
+        let count = paths.len();
         autoreleasepool(|_| {
             let pb = NSPasteboard::generalPasteboard();
             pb.clearContents();
@@ -33,7 +42,11 @@ mod platform {
                     pb.setString_forType(&NSString::from_str("1"), &key);
                 }
             }
-            Ok(())
+            Ok(crate::models::ClipboardWriteResult {
+                entry_count: count,
+                virtual_available: false,
+                warning: None,
+            })
         })
     }
 
@@ -74,142 +87,9 @@ mod platform {
 
 #[cfg(target_os = "windows")]
 mod platform {
-    use std::mem::size_of;
-    use std::os::windows::ffi::OsStrExt;
-    use windows::Win32::Foundation::HANDLE;
-    use windows::Win32::System::DataExchange::{
-        CloseClipboard, EmptyClipboard, GetClipboardData, IsClipboardFormatAvailable,
-        OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
+    pub use super::super::clipboard_windows::{
+        flush, inspect, paste_virtual, read, write, PasteProgress,
     };
-    use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
-    use windows::Win32::System::Ole::{CF_HDROP, DROPEFFECT_COPY, DROPEFFECT_MOVE};
-    use windows::Win32::UI::Shell::{DROPFILES, DragQueryFileW, HDROP};
-    use windows::core::{BOOL, PCWSTR};
-
-    fn wide(s: &str) -> Vec<u16> {
-        s.encode_utf16().chain(std::iter::once(0)).collect()
-    }
-
-    fn alloc_bytes(len: usize) -> Result<windows::Win32::Foundation::HGLOBAL, String> {
-        unsafe { GlobalAlloc(GMEM_MOVEABLE, len).map_err(|e| e.message()) }
-    }
-
-    pub fn write(paths: &[String], cut: bool) -> Result<(), String> {
-        if paths.is_empty() {
-            return Ok(());
-        }
-        unsafe {
-            OpenClipboard(None).map_err(|e| format!("OpenClipboard: {}", e.message()))?;
-            let result = (|| -> Result<(), String> {
-                EmptyClipboard().map_err(|e| format!("EmptyClipboard: {}", e.message()))?;
-
-                let mut data: Vec<u16> = Vec::new();
-                for p in paths {
-                    data.extend(std::ffi::OsStr::new(p).encode_wide());
-                    data.push(0);
-                }
-                data.push(0);
-
-                let header = size_of::<DROPFILES>();
-                let bytes = header + data.len() * 2;
-                let hglobal = alloc_bytes(bytes)?;
-                let ptr = GlobalLock(hglobal);
-                if ptr.is_null() {
-                    return Err("GlobalLock failed".into());
-                }
-                let df = DROPFILES {
-                    pFiles: header as u32,
-                    pt: Default::default(),
-                    fNC: BOOL(0),
-                    fWide: BOOL(1),
-                };
-                std::ptr::write_unaligned(ptr as *mut DROPFILES, df);
-                std::ptr::copy_nonoverlapping(
-                    data.as_ptr() as *const u8,
-                    (ptr as *mut u8).add(header),
-                    data.len() * 2,
-                );
-                let _ = GlobalUnlock(hglobal);
-                SetClipboardData(CF_HDROP.0 as u32, Some(HANDLE(hglobal.0)))
-                    .map_err(|e| format!("SetClipboardData(CF_HDROP): {}", e.message()))?;
-
-                let fmt_name = wide("Preferred DropEffect");
-                let fmt = RegisterClipboardFormatW(PCWSTR(fmt_name.as_ptr()));
-                if fmt != 0 {
-                    let h2 = alloc_bytes(4)?;
-                    let p2 = GlobalLock(h2);
-                    if !p2.is_null() {
-                        *(p2 as *mut u32) = if cut {
-                            DROPEFFECT_MOVE.0
-                        } else {
-                            DROPEFFECT_COPY.0
-                        };
-                        let _ = GlobalUnlock(h2);
-                        SetClipboardData(fmt, Some(HANDLE(h2.0))).map_err(|e| {
-                            format!("SetClipboardData(DropEffect): {}", e.message())
-                        })?;
-                    }
-                }
-                Ok(())
-            })();
-            let _ = CloseClipboard();
-            result
-        }
-    }
-
-    pub fn read() -> Result<Option<(Vec<String>, bool)>, String> {
-        unsafe {
-            if IsClipboardFormatAvailable(CF_HDROP.0 as u32).is_err() {
-                return Ok(None);
-            }
-            OpenClipboard(None).map_err(|e| format!("OpenClipboard: {}", e.message()))?;
-            let result = (|| -> Result<Option<(Vec<String>, bool)>, String> {
-                let handle = match GetClipboardData(CF_HDROP.0 as u32) {
-                    Ok(h) => h,
-                    Err(_) => return Ok(None),
-                };
-                let hdrop = HDROP(handle.0);
-                let count = DragQueryFileW(hdrop, u32::MAX, None);
-                if count == 0 {
-                    return Ok(None);
-                }
-                let mut paths = Vec::new();
-                for i in 0..count {
-                    let len = DragQueryFileW(hdrop, i, None) as usize;
-                    if len == 0 {
-                        continue;
-                    }
-                    let mut buf = vec![0u16; len + 1];
-                    let written = DragQueryFileW(hdrop, i, Some(&mut buf)) as usize;
-                    if written > 0 {
-                        buf.truncate(written);
-                        paths.push(String::from_utf16_lossy(&buf));
-                    }
-                }
-                let mut cut = false;
-                let fmt_name = wide("Preferred DropEffect");
-                let fmt = RegisterClipboardFormatW(PCWSTR(fmt_name.as_ptr()));
-                if fmt != 0 && IsClipboardFormatAvailable(fmt).is_ok() {
-                    if let Ok(effect_handle) = GetClipboardData(fmt) {
-                        let hglobal = windows::Win32::Foundation::HGLOBAL(effect_handle.0);
-                        let ptr = GlobalLock(hglobal);
-                        if !ptr.is_null() {
-                            let effect = *(ptr as *const u32);
-                            cut = (effect & DROPEFFECT_MOVE.0) != 0;
-                            let _ = GlobalUnlock(hglobal);
-                        }
-                    }
-                }
-                if paths.is_empty() {
-                    Ok(None)
-                } else {
-                    Ok(Some((paths, cut)))
-                }
-            })();
-            let _ = CloseClipboard();
-            result
-        }
-    }
 }
 
 #[cfg(target_os = "linux")]
@@ -325,18 +205,31 @@ mod platform {
         None
     }
 
-    pub fn write(paths: &[String], cut: bool) -> Result<(), String> {
+    pub fn write(
+        paths: &[String],
+        cut: bool,
+    ) -> Result<crate::models::ClipboardWriteResult, String> {
         if paths.is_empty() {
-            return Ok(());
+            return Ok(crate::models::ClipboardWriteResult {
+                entry_count: 0,
+                virtual_available: false,
+                warning: None,
+            });
         }
         let uris: Vec<String> = paths.iter().map(|p| path_to_uri(p)).collect();
         let uri_list = uris.join("\r\n");
-        if cut {
+        let result = if cut {
             let content = format!("cut\n{}", uris.join("\n"));
-            return write_mime("x-special/gnome-copied-files", &content)
-                .or_else(|_| write_mime("text/uri-list", &uri_list));
-        }
-        write_mime("text/uri-list", &uri_list)
+            write_mime("x-special/gnome-copied-files", &content)
+                .or_else(|_| write_mime("text/uri-list", &uri_list))
+        } else {
+            write_mime("text/uri-list", &uri_list)
+        };
+        result.map(|_| crate::models::ClipboardWriteResult {
+            entry_count: paths.len(),
+            virtual_available: false,
+            warning: None,
+        })
     }
 
     pub fn read() -> Result<Option<(Vec<String>, bool)>, String> {
@@ -377,8 +270,15 @@ mod platform {
 
 #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 mod platform {
-    pub fn write(_paths: &[String], _cut: bool) -> Result<(), String> {
-        Ok(())
+    pub fn write(
+        _paths: &[String],
+        _cut: bool,
+    ) -> Result<crate::models::ClipboardWriteResult, String> {
+        Ok(crate::models::ClipboardWriteResult {
+            entry_count: 0,
+            virtual_available: false,
+            warning: None,
+        })
     }
     pub fn read() -> Result<Option<(Vec<String>, bool)>, String> {
         Ok(None)
@@ -389,14 +289,27 @@ fn clipboard_error(err: String) -> AppError {
     AppError::new("CLIPBOARD_FAILED", err)
 }
 
-/// 將檔案路徑以各平台原生檔案剪貼簿格式寫入系統剪貼簿（Finder／檔案總管可貼上）
+/// 將檔案路徑以各平台原生檔案剪貼簿格式寫入系統剪貼簿。
+/// Windows 同時提供 CF_HDROP 與虛擬檔案格式，遠端桌面工具也能貼上。
 #[tauri::command]
-pub fn write_file_clipboard(paths: Vec<String>, cut: bool) -> AppResult<()> {
-    let existing: Vec<String> = paths
-        .into_iter()
-        .filter(|p| Path::new(p).exists())
-        .collect();
-    platform::write(&existing, cut).map_err(clipboard_error)
+pub async fn write_file_clipboard(
+    paths: Vec<String>,
+    cut: bool,
+) -> AppResult<ClipboardWriteResult> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let existing: Vec<String> = paths
+            .into_iter()
+            .filter(|p| Path::new(p).exists())
+            .collect();
+        if existing.is_empty() {
+            return Err(clipboard_error(
+                "none of the copied paths exist".into(),
+            ));
+        }
+        platform::write(&existing, cut).map_err(clipboard_error)
+    })
+    .await
+    .map_err(|err| AppError::new("TASK_ERROR", err.to_string()))?
 }
 
 /// 讀取系統剪貼簿中的檔案清單與剪下標記
@@ -417,4 +330,243 @@ pub fn read_file_clipboard() -> AppResult<Option<ClipboardFiles>> {
             })
         }
     }))
+}
+
+/// 虛擬檔案相對路徑消毒：拒絕絕對路徑與 `..` 跳脫，非法字元/保留名改寫。
+pub fn sanitize_relative_path(raw: &str) -> Result<PathBuf, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("empty path".into());
+    }
+    // 絕對路徑 / UNC / 磁碟機代號一律拒絕
+    if trimmed.starts_with(['\\', '/'])
+        || (trimmed.len() >= 2
+            && trimmed.as_bytes()[1] == b':'
+            && trimmed.as_bytes()[0].is_ascii_alphabetic())
+    {
+        return Err("absolute paths are not allowed".into());
+    }
+    let mut out = PathBuf::new();
+    for component in trimmed.split(['\\', '/']) {
+        if component.is_empty() || component == "." {
+            continue;
+        }
+        if component == ".." {
+            return Err("path traversal is not allowed".into());
+        }
+        out.push(sanitize_component(component));
+    }
+    if out.as_os_str().is_empty() {
+        return Err("empty path".into());
+    }
+    Ok(out)
+}
+
+fn sanitize_component(component: &str) -> String {
+    let mut cleaned: String = component
+        .chars()
+        .map(|c| {
+            if c.is_control() || matches!(c, '<' | '>' | ':' | '"' | '|' | '?' | '*') {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    while cleaned.ends_with(['.', ' ']) {
+        cleaned.pop();
+    }
+    if cleaned.is_empty() {
+        return "_".into();
+    }
+    let stem = cleaned
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .to_ascii_uppercase();
+    const RESERVED: &[&str] = &[
+        "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7",
+        "COM8", "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+    ];
+    if RESERVED.contains(&stem.as_str()) {
+        cleaned.push('_');
+    }
+    cleaned
+}
+
+#[cfg(not(target_os = "windows"))]
+fn inspect_platform(dest_dir: Option<&Path>) -> Result<ClipboardInspection, String> {
+    let _ = dest_dir;
+    match platform::read()? {
+        Some((paths, cut)) => {
+            let existing: Vec<String> = paths
+                .into_iter()
+                .filter(|p| Path::new(p).exists())
+                .collect();
+            if existing.is_empty() {
+                Ok(ClipboardInspection {
+                    kind: "none".into(),
+                    paths: Vec::new(),
+                    cut: false,
+                    entries: Vec::new(),
+                    conflicts: Vec::new(),
+                    sequence: None,
+                    total_bytes: 0,
+                    has_file_data: true,
+                })
+            } else {
+                Ok(ClipboardInspection {
+                    kind: "paths".into(),
+                    paths: existing,
+                    cut,
+                    entries: Vec::new(),
+                    conflicts: Vec::new(),
+                    sequence: None,
+                    total_bytes: 0,
+                    has_file_data: true,
+                })
+            }
+        }
+        None => Ok(ClipboardInspection {
+            kind: "none".into(),
+            paths: Vec::new(),
+            cut: false,
+            entries: Vec::new(),
+            conflicts: Vec::new(),
+            sequence: None,
+            total_bytes: 0,
+            has_file_data: false,
+        }),
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn inspect_platform(dest_dir: Option<&Path>) -> Result<ClipboardInspection, String> {
+    platform::inspect(dest_dir)
+}
+
+/// app 結束時把 OLE 剪貼簿落地（Windows）；其他平台無操作。
+pub fn flush_clipboard() {
+    #[cfg(target_os = "windows")]
+    platform::flush();
+}
+
+/// 檢查系統剪貼簿中的檔案：本機路徑（CF_HDROP/file URL）或虛擬檔案串流。
+#[tauri::command]
+pub async fn inspect_file_clipboard(
+    dest_dir: Option<String>,
+) -> AppResult<ClipboardInspection> {
+    tauri::async_runtime::spawn_blocking(move || {
+        inspect_platform(dest_dir.as_deref().map(Path::new)).map_err(clipboard_error)
+    })
+    .await
+    .map_err(|err| AppError::new("TASK_ERROR", err.to_string()))?
+}
+
+/// 貼上虛擬檔案（RustDesk/AnyDesk/RDP 的 FileGroupDescriptorW/FileContents）。
+#[tauri::command]
+pub async fn paste_virtual_clipboard(
+    app: AppHandle,
+    state: State<'_, crate::commands::fs::OpState>,
+    op_id: String,
+    dest_dir: String,
+    policy: String,
+    sequence: Option<u32>,
+) -> AppResult<OpResult> {
+    let cancels = state.cancels.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let cancel = Arc::new(AtomicBool::new(false));
+        cancels
+            .lock()
+            .unwrap()
+            .insert(op_id.clone(), cancel.clone());
+        let result = paste_virtual_blocking(&app, &op_id, &dest_dir, &policy, sequence, &cancel);
+        cancels.lock().unwrap().remove(&op_id);
+        result
+    })
+    .await
+    .map_err(|err| AppError::new("TASK_ERROR", err.to_string()))?
+}
+
+#[cfg(target_os = "windows")]
+fn paste_virtual_blocking(
+    app: &AppHandle,
+    op_id: &str,
+    dest_dir: &str,
+    policy: &str,
+    sequence: Option<u32>,
+    cancel: &AtomicBool,
+) -> AppResult<OpResult> {
+    let mut progress = |p: platform::PasteProgress| {
+        let _ = app.emit(
+            "op-progress",
+            OpProgress {
+                op_id: op_id.to_string(),
+                kind: "copy".into(),
+                current: p.current,
+                total: p.total,
+                current_file: p.current_file,
+                bytes_done: p.bytes_done,
+                bytes_total: p.bytes_total,
+                done: p.done,
+            },
+        );
+    };
+    platform::paste_virtual(Path::new(dest_dir), policy, sequence, cancel, &mut progress)
+        .map_err(clipboard_error)
+}
+
+#[cfg(not(target_os = "windows"))]
+fn paste_virtual_blocking(
+    _app: &AppHandle,
+    _op_id: &str,
+    _dest_dir: &str,
+    _policy: &str,
+    _sequence: Option<u32>,
+    _cancel: &AtomicBool,
+) -> AppResult<OpResult> {
+    Err(AppError::new(
+        "UNSUPPORTED",
+        "virtual-file clipboard paste is only supported on Windows",
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sanitize_rejects_traversal_and_absolute() {
+        assert!(sanitize_relative_path("..\\evil.txt").is_err());
+        assert!(sanitize_relative_path("a\\..\\..\\evil.txt").is_err());
+        assert!(sanitize_relative_path("C:\\evil.txt").is_err());
+        assert!(sanitize_relative_path("\\\\server\\share\\evil.txt").is_err());
+        assert!(sanitize_relative_path("/etc/passwd").is_err());
+        assert!(sanitize_relative_path("").is_err());
+    }
+
+    #[test]
+    fn sanitize_keeps_nested_and_chinese() {
+        let path = sanitize_relative_path("資料夾\\子目錄\\檔案 名.txt").unwrap();
+        assert_eq!(
+            path,
+            PathBuf::from("資料夾").join("子目錄").join("檔案 名.txt")
+        );
+    }
+
+    #[test]
+    fn sanitize_rewrites_illegal_and_reserved() {
+        assert_eq!(
+            sanitize_relative_path("a<b>c:d.txt").unwrap(),
+            PathBuf::from("a_b_c_d.txt")
+        );
+        assert_eq!(
+            sanitize_relative_path("CON.txt").unwrap(),
+            PathBuf::from("CON.txt_")
+        );
+        assert_eq!(
+            sanitize_relative_path("name... ").unwrap(),
+            PathBuf::from("name")
+        );
+    }
 }

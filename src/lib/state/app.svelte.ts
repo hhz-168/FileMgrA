@@ -15,6 +15,7 @@ import {
 } from "$lib/i18n";
 import type {
   AppError,
+  ClipboardInspection,
   ClipboardState,
   ColumnKey,
   ColumnWidths,
@@ -1601,8 +1602,16 @@ class AppState {
     if (paths.some((path) => windowsDriveLetter(path) !== null)) return;
     this.clipboard = { mode, paths: [...paths] };
     this.toast("info", t(mode === "copy" ? "toast.copied" : "toast.cut", { count: paths.length }));
-    // 同步寫入系統剪貼簿（檔案 URL／CF_HDROP），讓 Finder、檔案總管等也能貼上
-    void api.writeFileClipboard(paths, mode === "cut").catch(() => {});
+    // 同步寫入系統剪貼簿：Windows 同時提供 CF_HDROP 與虛擬檔案格式，
+    // Finder／檔案總管／RustDesk／AnyDesk 都能貼上；失敗要讓使用者知道。
+    void api
+      .writeFileClipboard(paths, mode === "cut")
+      .then((result) => {
+        if (result.warning) {
+          this.toast("error", t("toast.clipboardVirtualUnavailable"), 6000);
+        }
+      })
+      .catch((err) => this.errorToast(err));
   }
 
   async paste(paneId: string) {
@@ -1611,19 +1620,36 @@ class AppState {
     if (isComputerPath(tab.path)) return;
     if (this.blockIfOffline(tab.path)) return;
 
-    // 優先讀取系統剪貼簿，支援從 Finder／檔案總管複製的檔案
-    let clip: ClipboardState | null = null;
+    // 優先檢查系統剪貼簿：本機路徑（CF_HDROP/file URL）或
+    // 虛擬檔案串流（RustDesk/AnyDesk/RDP 的 FileGroupDescriptorW/FileContents）
+    let inspection = null;
     try {
-      const osClip = await api.readFileClipboard();
-      if (osClip && osClip.paths.length > 0) {
-        clip = { mode: osClip.cut ? "cut" : "copy", paths: osClip.paths };
-        this.clipboard = clip;
-      }
-    } catch {
-      // 系統剪貼簿讀取失敗時退回 App 內部狀態
+      inspection = await api.inspectFileClipboard(tab.path);
+    } catch (err) {
+      this.errorToast(err);
+      return;
+    }
+
+    if (inspection.kind === "virtual") {
+      await this.pasteVirtual(tab.path, inspection);
+      return;
+    }
+
+    let clip: ClipboardState | null = null;
+    if (inspection.kind === "paths" && inspection.paths.length > 0) {
+      clip = { mode: inspection.cut ? "cut" : "copy", paths: inspection.paths };
+      this.clipboard = clip;
+    } else if (inspection.hasFileData) {
+      // 系統剪貼簿有檔案資料但讀不出可用路徑（例如來源已消失）：
+      // 不要退回舊的 App 內部 clipboard 貼錯東西
+      this.toast("error", t("toast.clipboardNoFiles"), 6000);
+      return;
     }
     if (!clip) clip = this.clipboard;
-    if (!clip || clip.paths.length === 0) return;
+    if (!clip || clip.paths.length === 0) {
+      this.toast("info", t("toast.clipboardNoFiles"));
+      return;
+    }
 
     const result = await this.performTransfer(
       clip.mode === "copy" ? "copy" : "move",
@@ -1633,6 +1659,79 @@ class AppState {
     if (result && clip.mode === "cut" && result.succeeded.length > 0) {
       // 只清 App 內部狀態；系統剪貼簿保留（與檔案總管行為一致，可再次貼上或自行覆蓋）
       this.clipboard = null;
+    }
+  }
+
+  private async pasteVirtual(
+    destDir: string,
+    inspection: ClipboardInspection
+  ) {
+    if (destDir.startsWith("sftp://")) {
+      this.toast("error", t("toast.clipboardVirtualSftpUnsupported"), 6000);
+      return;
+    }
+    let policy: ConflictPolicy = "rename";
+    if (inspection.conflicts.length > 0) {
+      const roots = [
+        ...new Set(
+          inspection.entries.map((entry) => entry.relativePath.split(/[\\/]/)[0])
+        ),
+      ];
+      const choice = await this.requestConflict(
+        inspection.conflicts,
+        roots,
+        destDir,
+        inspection.cut ? "move" : "copy"
+      );
+      if (!choice) return;
+      policy = choice;
+    }
+
+    const opId = newId("op");
+    const op: Operation = {
+      opId,
+      kind: inspection.cut ? "move" : "copy",
+      current: 0,
+      total: inspection.entries.length,
+      currentFile: "",
+      bytesDone: 0,
+      bytesTotal: inspection.totalBytes,
+    };
+    this.operations.push(op);
+    try {
+      const result = await api.pasteVirtualClipboard(
+        opId,
+        destDir,
+        policy,
+        inspection.sequence
+      );
+      const label = t(inspection.cut ? "op.move" : "op.copy");
+      const message = result.cancelled
+        ? `${label}：${t("op.cancelled")}（${this.makeSummary(result)}）`
+        : `${label}：${this.makeSummary(result)}`;
+      this.toast(
+        result.failed.length > 0 || result.cancelled ? "error" : "success",
+        message,
+        result.failed.length > 0 ? 8000 : undefined
+      );
+      if (result.failed.length > 0) {
+        this.toast(
+          "error",
+          result.failed.map((f) => `${f.path}: ${f.message}`).join("\n"),
+          8000
+        );
+      }
+      if (!this.undoing && result.destinations.length > 0) {
+        this.pushUndo({ kind: "copy", destinations: [...result.destinations] });
+      }
+      await this.refreshTabsByPaths(new Set([destDir]));
+      this.updateDiskSpace();
+    } catch (err) {
+      this.errorToast(err);
+    } finally {
+      setTimeout(() => {
+        this.operations = this.operations.filter((item) => item.opId !== opId);
+      }, 1500);
     }
   }
 
