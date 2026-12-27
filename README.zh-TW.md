@@ -28,6 +28,7 @@
 - **右鍵選單與啟動器**：目錄右鍵快速開啟終端機、以 VS Code / Cursor / Sublime / JetBrains 等外部程式開啟；自動偵測已安裝工具，並可自訂啟動器指令與路徑變數（`{path}`、`{dir}`、`{name}`）。
 - **內建終端機**：VS Code 式底部面板，支援 shell profiles（PowerShell／cmd／WSL／Git Bash）、分割窗格、終端機內搜尋與 PuTTY 式 Serial COM 連線。右鍵有選取時複製、沒選取時貼上；把檔案拖到終端機上會插入依 shell 跳脫的路徑，不會自動執行。
 - **解除鎖定（誰正在使用）**：檔案或資料夾右鍵可查看哪些程序正在占用（Windows Restart Manager、Linux `/proc`、macOS `lsof`），並可在二次確認後結束該程序，類似 PowerToys File Locksmith。
+- **分享給手機**：目錄右鍵即可只分享該目錄到區網——手機掃 QR Code 後，瀏覽器會顯示同一個檔案窗（含虛擬列表），可瀏覽子目錄、下載檔案、上傳到目前目錄。連結帶隨機 token、只暴露單一目錄，關閉分享視窗即立即停止 server。
 - **網路磁碟**：支援 SMB 與 WebDAV 網路位置的儲存、掛載與卸載（macOS `osascript` / `mount_webdav`、Linux `gio` / GVFS、Windows UNC）。
 - **快速預覽**：文字檔、圖片（PNG / JPEG / GIF / WebP / BMP）、影片（MP4 / WebM / MOV 等）、音樂（MP3 / WAV / FLAC / M4A 等，含即時音波）與文件（PDF / Office），按 `Space` 快速預覽；影片與音樂可設定自動播放與循環播放。
 - **屬性檢視**：檔案 / 資料夾大小、時間、權限、連結目標等資訊。
