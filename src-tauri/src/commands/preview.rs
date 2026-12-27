@@ -540,7 +540,7 @@ mod linux_native {
 }
 
 /// 優先使用各平台原生縮圖機制，失敗時退回 image crate
-fn produce_thumbnail(path: &Path, max_side: u32) -> Option<Vec<u8>> {
+pub(crate) fn produce_thumbnail(path: &Path, max_side: u32) -> Option<Vec<u8>> {
     #[cfg(target_os = "macos")]
     {
         if let Some(bytes) = macos_native::imageio_thumbnail(path, max_side) {

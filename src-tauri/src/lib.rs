@@ -7,6 +7,7 @@ mod util;
 use std::sync::Arc;
 
 use commands::fs::OpState;
+use commands::phone_share::PhoneShareState;
 use commands::terminal::TerminalState;
 use commands::search::SearchState;
 use commands::watcher::WatchState;
@@ -19,6 +20,7 @@ pub fn run() {
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_drag::init())
         .manage(OpState::default())
+        .manage(PhoneShareState::default())
         .manage(SearchState::default())
         .manage(WatchState::default())
         .manage(Arc::new(TerminalState::default()))
@@ -50,6 +52,10 @@ pub fn run() {
             commands::fs::set_file_permissions,
             commands::file_users::find_file_users,
             commands::file_users::terminate_file_user,
+            commands::phone_share::start_phone_share,
+            commands::phone_share::stop_phone_share,
+            commands::phone_share::phone_share_status,
+            commands::phone_share::phone_share_qr,
             commands::search::search_files,
             commands::search::cancel_search,
             commands::launchers::list_launchers,
@@ -98,6 +104,9 @@ pub fn run() {
                 use tauri::Manager;
                 if let Some(state) = app_handle.try_state::<Arc<TerminalState>>() {
                     state.kill_all();
+                }
+                if let Some(state) = app_handle.try_state::<PhoneShareState>() {
+                    state.stop();
                 }
             }
         });

@@ -16,6 +16,8 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
+flate2 = "1"
+serde_json = "1"
 
 [dependencies]
 tauri = { version = "2", features = ["protocol-asset"] }
@@ -42,6 +44,11 @@ keyring = "4"
 # Shell panel：PTY 終端機與 Serial COM port
 portable-pty = "0.9"
 serialport = { version = "4", default-features = false }
+# 分享給手機：臨時 HTTP server、QR Code、區網介面列舉、隨機 token、gzip 靜態資產
+flate2 = "1"
+qrcode = { version = "0.14", default-features = false, features = ["svg"] }
+if-addrs = "0.13"
+getrandom = "0.3"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6.5"

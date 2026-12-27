@@ -4,7 +4,8 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { locale, t as tStore } from "svelte-i18n";
 import { get } from "svelte/store";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
-import { api, toAppError } from "$lib/api";
+import { api, isPhoneMode, toAppError } from "$lib/api";
+import { resolveReactiveTab } from "$lib/tabIdentity";
 import { DirListingData } from "$lib/types";
 import {
   SUPPORTED_LOCALES,
@@ -501,6 +502,9 @@ function sameListing(a: DirListing, b: DirListing): boolean {
 
 class AppState {
   ready = $state(false);
+  /** desktop = Tauri 桌面版；phone = 手機瀏覽器分享模式（單窗格、鎖定根目錄） */
+  mode = $state<"desktop" | "phone">(isPhoneMode ? "phone" : "desktop");
+  phoneRootName = $state("");
   locale = $state("zh-TW");
   layout = $state<LayoutPreset>("1");
   panes = $state<Pane[]>([]);
@@ -604,6 +608,7 @@ class AppState {
   // ---------- 啟動 ----------
   async init() {
     if (this.ready) return;
+    if (this.mode === "phone") return this.initPhone();
     setupI18n();
 
     let saved: Record<string, unknown> = {};
@@ -759,6 +764,36 @@ class AppState {
     await Promise.all(this.visiblePanes().map((pane) => this.ensurePaneLoaded(pane)));
     this.syncWatchers();
     this.updateDiskSpace();
+  }
+
+  /// 手機分享模式：單 pane 單 tab、根目錄為相對路徑 ""，不碰桌面設定/監控/終端機。
+  private async initPhone() {
+    setupI18n();
+    this.layout = "1";
+    this.sidebarOpen = false;
+    this.showHidden = false;
+    this.visibleColumns = ["name", "size"];
+    this.columnWidths = { ...this.columnWidths, name: 230, size: 84 };
+    this.viewMode = "list";
+    this.theme = "system";
+    this.applyTheme();
+    this.watchSystemTheme();
+    try {
+      const session = await api.phoneSession();
+      this.phoneRootName = session.rootName;
+      if (session.locale) await this.changeLocale(session.locale, false);
+    } catch {
+      this.phoneRootName = "";
+    }
+    const tab = this.createTab("");
+    this.panes = [{ id: "pane-1", tabs: [tab], activeTabId: tab.id }];
+    this.activePaneId = "pane-1";
+    this.ready = true;
+    // 必須用 panes 裡的 reactive tab 載入；raw tab 的 loading/listing
+    // 變更繞過 $state proxy，手機端會永遠停在「載入中」。
+    await this.loadTab(resolveReactiveTab(this.panes, tab), "", {
+      history: "initial",
+    });
   }
 
   private async listenEvents() {
@@ -978,8 +1013,11 @@ class AppState {
 
   // ---------- 目錄載入與導航 ----------
   async loadTab(tab: PaneTab, path: string, opts: LoadOpts = {}): Promise<boolean> {
-    let target = path.trim();
-    if (!target) return false;
+    // 防呆：呼叫端若傳入 createTab 的 raw 物件，換回 panes 中的 reactive proxy。
+    tab = resolveReactiveTab(this.panes, tab);
+    // 手機相對路徑的目錄名可能有前後空白，不能 trim。
+    let target = this.mode === "phone" ? path : path.trim();
+    if (!target && this.mode !== "phone") return false;
     const seq = ++tab.loadSeq;
     if (isComputerPath(target)) {
       if (!opts.silent) tab.loading = true;
@@ -1014,12 +1052,13 @@ class AppState {
       this.commitListing(tab, listing, opts);
       return true;
     }
-    const isNet = isNetworkPath(target);
-    // 網路位置即使靜默重新整理也要顯示「正在連線」狀態，讓使用者知道正在等待
-    if (!opts.silent || isNet) tab.loading = true;
+    const isNet = this.mode !== "phone" && isNetworkPath(target);
+    // 網路位置即使靜默重新整理也要顯示「正在連線」狀態；尚無 listing 時
+    // （首次載入/錯誤後重試）也要顯示載入中，不能看起來像空目錄。
+    if (!opts.silent || isNet || !tab.listing) tab.loading = true;
     tab.error = null;
     tab.pendingNetworkPath = isNet ? target : null;
-    tab.pendingPath = opts.silent ? null : target;
+    tab.pendingPath = opts.silent && tab.listing ? null : target;
     const directSftpAuth = sftpAuthorityOf(target);
     if (directSftpAuth && !(directSftpAuth in this.sessionPasswords)) {
       // 直接以網址列輸入 sftp:// 位址：先詢問帳號密碼（密碼可留空改用 SSH 金鑰）
@@ -1184,6 +1223,15 @@ class AppState {
   }
 
   async navigate(tab: PaneTab, path: string) {
+    if (this.mode === "phone") {
+      // 手機模式只能在分享根目錄內的相對路徑移動。
+      const clean = path.replace(/^\/+|\/+$/g, "");
+      // 反斜線在 Unix 是合法檔名字元，交由後端依平台判定。
+      if (clean.split("/").some((part) => part === "..")) return;
+      const ok = await this.loadTab(tab, clean, { history: "push" });
+      void ok;
+      return;
+    }
     this.editingAddress = false;
     const ok = await this.loadTab(tab, path, { history: "push" });
     if (ok) {
@@ -1221,6 +1269,11 @@ class AppState {
   }
 
   goUp(tab: PaneTab) {
+    if (this.mode === "phone") {
+      const parent = tab.listing?.parent;
+      if (parent !== null && parent !== undefined) void this.navigate(tab, parent);
+      return;
+    }
     const parent = tab.listing?.parent;
     if (parent) {
       void this.navigate(tab, parent);
@@ -1389,6 +1442,10 @@ class AppState {
 
   // ---------- 選取 ----------
   activatePane(paneId: string) {
+    if (this.mode === "phone") {
+      this.activePaneId = paneId;
+      return;
+    }
     if (this.activePaneId !== paneId) {
       if (this.editingAddress) this.setEditingAddress(false);
       this.activePaneId = paneId;
@@ -1504,6 +1561,19 @@ class AppState {
 
   // ---------- 開啟與外部程式 ----------
   async openEntry(tab: PaneTab, entry: DirEntryInfo) {
+    if (this.mode === "phone") {
+      if (entry.isDir) {
+        await this.navigate(tab, entry.path);
+      } else {
+        const link = document.createElement("a");
+        link.href = api.phoneDownloadUrl(entry.path);
+        link.download = entry.name;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+      }
+      return;
+    }
     if (entry.isDir) {
       // macOS 套件（.photoslibrary、.app 等）交給系統開啟，不直接瀏覽內部
       if (isPackageEntry(entry)) {
@@ -2763,6 +2833,7 @@ class AppState {
 
   // ---------- 搜尋 ----------
   async startSearch(tab: PaneTab, query: string) {
+    if (this.mode === "phone") return;
     const q = query.trim();
     if (tab.search?.running) {
       await api.cancelSearch(tab.search.id).catch(() => {});
@@ -3465,6 +3536,7 @@ class AppState {
 
   openEntryContextMenu(event: MouseEvent, paneId: string, tab: PaneTab, entry: DirEntryInfo) {
     event.preventDefault();
+    if (this.mode === "phone") return;
     event.stopPropagation();
     this.activatePane(paneId);
     if (!tab.selection.includes(entry.path)) {
@@ -3575,6 +3647,8 @@ class AppState {
       icon: "folder-open",
       action: () => void this.reveal(primary.path),
     });
+    // 分享給手機：只分享最後右鍵點到的目錄，多選集合不參與；檔案不顯示。
+    if (entry.isDir) items.push(this.phoneShareMenuItem(entry.path));
     items.push(this.fileUsersMenuItem([...selectedPaths]));
     items.push({ type: "separator" });
 
@@ -3664,6 +3738,7 @@ class AppState {
 
   openBlankContextMenu(event: MouseEvent, paneId: string, tab: PaneTab) {
     event.preventDefault();
+    if (this.mode === "phone") return;
     event.stopPropagation();
     this.activatePane(paneId);
     const mod = modKeyLabel();
@@ -3733,6 +3808,7 @@ class AppState {
         icon: "folder-open",
         action: () => void this.reveal(tab.path),
       },
+      this.phoneShareMenuItem(tab.path),
       this.fileUsersMenuItem([tab.path]),
       ...(isWindows()
         ? [
@@ -3920,6 +3996,48 @@ class AppState {
     this.dialog = { type: "fileUsers", paths: [...paths] };
   }
 
+  openPhoneShare(path: string) {
+    // UNC 只在 Windows 是遠端路徑；Unix 的 // 仍是本機路徑。
+    if (
+      /^(?:sftp|smb|webdav|computer):\/\//i.test(path.trim()) ||
+      (isWindows() && isNetworkPath(path))
+    ) {
+      this.toast("error", t("toast.phoneShareRemoteUnsupported"), 6000);
+      return;
+    }
+    this.dialog = { type: "phoneShare", path };
+  }
+
+  private phoneShareMenuItem(path: string): MenuItem {
+    return {
+      label: t("context.shareToPhone"),
+      icon: "smartphone",
+      action: () => this.openPhoneShare(path),
+    };
+  }
+
+  /// 手機模式上傳到目前目錄；逐檔上傳、同名由後端加序號，完成後刷新。
+  async uploadPhoneFiles(
+    files: File[],
+    onProgress?: (name: string, loaded: number, total: number) => void
+  ) {
+    const tab = this.getActiveTab();
+    if (!tab || files.length === 0) return;
+    // 上傳期間使用者可能切目錄；整批固定上傳到按下上傳時的目錄。
+    const dir = tab.path;
+    for (const file of files) {
+      try {
+        const saved = await api.phoneUpload(dir, file, (loaded, total) =>
+          onProgress?.(file.name, loaded, total)
+        );
+        this.toast("success", t("toast.phoneUploadDone", { name: saved.name }));
+      } catch {
+        this.toast("error", t("toast.phoneUploadFailed", { name: file.name }), 6000);
+      }
+    }
+    if (tab.path === dir) await this.reloadTab(tab);
+  }
+
   private fileUsersMenuItem(paths: string[]): MenuItem {
     return {
       label: t(isWindows() ? "context.fileUsersWindows" : "context.fileUsersUnix"),
@@ -3960,13 +4078,13 @@ class AppState {
   }
 
   saveSoon() {
-    if (!this.ready) return;
+    if (!this.ready || this.mode === "phone") return;
     if (this.saveTimer) clearTimeout(this.saveTimer);
     this.saveTimer = setTimeout(() => void this.saveNow(), 400);
   }
 
   async saveNow() {
-    if (!this.ready) return;
+    if (!this.ready || this.mode === "phone") return;
     const settings: Record<string, unknown> = {
       locale: this.locale,
       layout: this.layout,
@@ -4022,6 +4140,7 @@ class AppState {
 
   // ---------- 監控與磁碟空間 ----------
   syncWatchers() {
+    if (this.mode === "phone") return;
     const desired = new Set<string>();
     if (this.ready) {
       for (const pane of this.visiblePanes()) {
@@ -4069,6 +4188,7 @@ class AppState {
   }
 
   updateDiskSpace() {
+    if (this.mode === "phone") return;
     if (this.diskTimer) clearTimeout(this.diskTimer);
     this.diskTimer = setTimeout(async () => {
       const tab = this.getActiveTab();
