@@ -462,6 +462,7 @@ export type DialogState =
     }
   | { type: "properties"; path: string }
   | { type: "fileUsers"; paths: string[] }
+  | { type: "phoneShare"; path: string }
   | { type: "permissions"; paths: string[] }
   | { type: "launchers" }
   | { type: "snapshots" }

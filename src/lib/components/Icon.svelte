@@ -193,6 +193,13 @@
     },
     more: { paths: ["M5 12h.01", "M12 12h.01", "M19 12h.01"] },
     "loader": { paths: ["M21 12a9 9 0 1 1-6.219-8.56"] },
+    smartphone: {
+      paths: ["M12 18h.01"],
+      rects: [[7, 2, 10, 20, 2]],
+    },
+    upload: {
+      paths: ["M12 16V4", "M6 10l6-6 6 6", "M4 20h16"],
+    },
     list: { paths: ["M8 6h13", "M8 12h13", "M8 18h13", "M3 6h.01", "M3 12h.01", "M3 18h.01"] },
     grid: {
       rects: [

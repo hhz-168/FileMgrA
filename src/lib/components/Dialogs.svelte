@@ -7,6 +7,7 @@
   import LaunchersDialog from "./dialogs/LaunchersDialog.svelte";
   import NetworkDialog from "./dialogs/NetworkDialog.svelte";
   import PermissionsDialog from "./dialogs/PermissionsDialog.svelte";
+  import PhoneShareDialog from "./dialogs/PhoneShareDialog.svelte";
   import PreviewDialog from "./dialogs/PreviewDialog.svelte";
   import PromptDialog from "./dialogs/PromptDialog.svelte";
   import PropertiesDialog from "./dialogs/PropertiesDialog.svelte";
@@ -51,6 +52,8 @@
     />
   {:else if app.dialog.type === "fileUsers"}
     <FileUsersDialog paths={app.dialog.paths} />
+  {:else if app.dialog.type === "phoneShare"}
+    <PhoneShareDialog path={app.dialog.path} />
   {:else if app.dialog.type === "properties"}
     <PropertiesDialog path={app.dialog.path} />
   {:else if app.dialog.type === "permissions"}

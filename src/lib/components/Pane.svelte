@@ -33,6 +33,25 @@
   let pendingTabDrag: { x: number; y: number; tabId: string } | null = null;
   let draggingTabId: string | null = null;
   let loadingVisible = $state(false);
+  const isPhone = $derived(app.mode === "phone");
+  let uploadInput = $state<HTMLInputElement | null>(null);
+  let uploadLabel = $state("");
+  let uploading = $state(false);
+  async function handlePhoneUpload(event: Event) {
+    const input = event.currentTarget as HTMLInputElement;
+    const files = [...(input.files ?? [])];
+    input.value = "";
+    if (files.length === 0 || uploading) return;
+    uploading = true;
+    try {
+      await app.uploadPhoneFiles(files, (_name, loaded, total) => {
+        uploadLabel = total > 0 ? `${Math.round((loaded / total) * 100)}%` : "";
+      });
+    } finally {
+      uploading = false;
+      uploadLabel = "";
+    }
+  }
   let loadingTimer: ReturnType<typeof setTimeout> | null = null;
   const newFolderShortcut = `${modKeyLabel()}Shift+N`;
   const tab = $derived(app.getActiveTabByPane(pane));
@@ -67,6 +86,15 @@
   // Windows 路徑列最前面加上「電腦」，磁碟根目錄顯示磁碟區名稱（例如「Windows (C:)」）
   const crumbs = $derived.by(() => {
     const targetPath = displayPath;
+    if (app.mode === "phone") {
+      const segments = [{ name: app.phoneRootName || $t("phone.sharedFolder"), path: "" }];
+      let current = "";
+      for (const part of targetPath.split("/").filter(Boolean)) {
+        current = current ? `${current}/${part}` : part;
+        segments.push({ name: part, path: current });
+      }
+      return segments;
+    }
     if (!targetPath) return [];
     if (isComputerPath(targetPath)) {
       return [{ name: $t("sidebar.computer"), path: COMPUTER_PATH }];
@@ -174,6 +202,10 @@
     if (event.key === "Enter") {
       event.preventDefault();
       const input = event.currentTarget as HTMLInputElement;
+      if (app.mode === "phone") {
+        input.blur();
+        return;
+      }
       const value = input.value;
       void app.startSearch(tab, value || tab.filter);
       input.blur();
@@ -200,6 +232,7 @@
   data-drop-dir={tab && !isComputerPath(tab.path) ? tab.path : undefined}
   onmousedown={() => app.activatePane(pane.id)}
 >
+  {#if !isPhone}
   <div class="pane-tabs" role="tablist">
     {#each pane.tabs as tabItem (tabItem.id)}
       <div
@@ -260,6 +293,7 @@
     </button>
     <span class="pane-index">{index + 1}</span>
   </div>
+  {/if}
 
   {#if tab}
     <div class="pane-toolbar">
@@ -288,8 +322,10 @@
         class="icon-btn"
         title={$t("toolbar.up")}
         aria-label={$t("toolbar.up")}
-        disabled={!tab.listing?.parent &&
-          !(isWindowsOs() && windowsDriveLetter(tab.path))}
+        disabled={isPhone
+          ? tab.listing?.parent === null || tab.listing?.parent === undefined
+          : !tab.listing?.parent &&
+            !(isWindowsOs() && windowsDriveLetter(tab.path))}
         onclick={() => app.goUp(tab)}
       >
         <Icon name="arrow-up" size={16} />
@@ -303,6 +339,35 @@
       >
         <Icon name="refresh" size={15} />
       </button>
+      {#if isPhone}
+        <button
+          type="button"
+          class="icon-btn phone-upload-btn"
+          title={$t("phone.upload")}
+          aria-label={$t("phone.upload")}
+          disabled={uploading}
+          onclick={() => uploadInput?.click()}
+        >
+          <Icon name="upload" size={16} />
+          {#if uploadLabel}<span class="upload-percent">{uploadLabel}</span>{/if}
+        </button>
+        <input
+          bind:this={uploadInput}
+          type="file"
+          multiple
+          hidden
+          onchange={handlePhoneUpload}
+        />
+        <button
+          type="button"
+          class="icon-btn"
+          title={app.viewMode === "list" ? $t("phone.viewGrid") : $t("phone.viewList")}
+          aria-label={app.viewMode === "list" ? $t("phone.viewGrid") : $t("phone.viewList")}
+          onclick={() => app.setViewMode(app.viewMode === "list" ? "grid" : "list")}
+        >
+          <Icon name={app.viewMode === "list" ? "grid" : "list"} size={16} />
+        </button>
+      {:else}
       <!-- 圖示檢視可能被項目填滿而沒有空白可右鍵，改由工具列提供常駐的新增資料夾入口 -->
       <button
         type="button"
@@ -316,6 +381,7 @@
       >
         <Icon name="folder-plus" size={16} />
       </button>
+      {/if}
 
       {#if app.editingAddress && app.editingPaneId === pane.id}
         <form class="address-form" onsubmit={submitAddress}>
@@ -343,6 +409,7 @@
           class="address-bar"
           title={isComputerPath(displayPath) ? $t("sidebar.computer") : displayPath}
           ondblclick={(event) => {
+            if (isPhone) return;
             const target = event.target as HTMLElement;
             if (target.closest("button")) return;
             event.preventDefault();
@@ -368,6 +435,7 @@
               </button>
             {/each}
           </div>
+          {#if !isPhone}
           <button
             type="button"
             class="icon-btn tiny"
@@ -381,6 +449,7 @@
           >
             <Icon name="edit" size={13} />
           </button>
+          {/if}
         </div>
       {/if}
 
@@ -407,7 +476,7 @@
             oninput={(event) => app.setFilter(tab, event.currentTarget.value)}
             onkeydown={handleFilterKeydown}
           />
-          {#if tab.filter.trim() && !tab.search?.running}
+          {#if !isPhone && tab.filter.trim() && !tab.search?.running}
             <button
               type="button"
               class="filter-go"
@@ -955,5 +1024,14 @@
     padding: 40px;
     text-align: center;
     color: var(--text-faint);
+  }
+  .phone-upload-btn {
+    width: auto;
+    padding: 0 8px;
+    gap: 4px;
+  }
+  .upload-percent {
+    font-size: 11px;
+    color: var(--text-muted);
   }
 </style>

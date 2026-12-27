@@ -20,7 +20,8 @@
     isActive: boolean;
   } = $props();
 
-  const ROW_HEIGHT = 32;
+  const isPhone = $derived(app.mode === "phone");
+  const ROW_HEIGHT = $derived(app.mode === "phone" ? 48 : 32);
   const HEADER_HEIGHT = 28;
   const GRID_CELL_W = 104;
   const GRID_CELL_H = 108;
@@ -246,6 +247,11 @@
   }
 
   function handleRowClick(event: MouseEvent, entry: DirEntryInfo) {
+    if (isPhone) {
+      app.selectEntry(paneId, tab, entry);
+      void app.openEntry(tab, entry);
+      return;
+    }
     if (suppressClick) {
       suppressClick = false;
       return;
@@ -258,6 +264,7 @@
   }
 
   function handleRowDoubleClick(entry: DirEntryInfo) {
+    if (isPhone) return;
     void app.openEntry(tab, entry);
   }
 
@@ -283,6 +290,10 @@
   }
 
   function handleBlankContextMenu(event: MouseEvent) {
+    if (isPhone) {
+      event.preventDefault();
+      return;
+    }
     const target = event.target as HTMLElement;
     if (isInteractiveTarget(target)) return;
     app.openBlankContextMenu(event, paneId, tab);
@@ -373,7 +384,8 @@
       const entry = entries.find((item) => item.path === tab.focusPath);
       if (entry && !entry.isDir) {
         event.preventDefault();
-        app.dialog = { type: "preview", path: entry.path, name: entry.name };
+        if (isPhone) void app.openEntry(tab, entry);
+        else app.dialog = { type: "preview", path: entry.path, name: entry.name };
       }
     }
   }
@@ -458,6 +470,7 @@
 
   // ---------- 拖放（以 pointer 事件實作，跨平台不受 WebView 原生拖放限制） ----------
   function handleRowPointerDown(event: PointerEvent, entry: DirEntryInfo) {
+    if (isPhone) return;
     if (event.button !== 0) return;
     // 「電腦」檢視中的磁碟不支援拖曳，避免拖動整個磁碟根目錄
     if (isComputer) return;
@@ -591,12 +604,13 @@
   class="file-list"
   class:active={isActive}
   class:is-grid={isGrid}
+  class:is-phone={isPhone}
   class:drop-root={effectiveDropDir === tab.path}
   bind:this={rootEl}
   role="listbox"
   aria-label={$t("list.ariaLabel")}
   tabindex="0"
-  data-drop-dir={isComputerPath(tab.path) ? undefined : tab.path}
+  data-drop-dir={isPhone || isComputerPath(tab.path) ? undefined : tab.path}
   onmousedown={handleListMousedown}
   onkeydown={handleKeydown}
   onclick={handleBlankClick}
@@ -698,7 +712,9 @@
               void app.reloadTab(tab);
             }}
           >
-            {tab.error.code === "NETWORK_OFFLINE" ? $t("common.retry") : $t("common.refresh")}
+            {tab.error.code === "NETWORK_OFFLINE" || app.mode === "phone"
+                ? $t("common.retry")
+                : $t("common.refresh")}
           </button>
         </div>
       {:else if entries.length === 0}
@@ -737,7 +753,7 @@
               role="option"
               aria-selected={selectedSet.has(entry.path)}
               tabindex="-1"
-              data-drop-dir={entry.isDir ? entry.path : undefined}
+              data-drop-dir={!isPhone && entry.isDir ? entry.path : undefined}
               style="width: {gridCellWidth}px; height: {GRID_CELL_H}px; transform: translate({col * gridCellWidth}px, {row * GRID_CELL_H}px)"
               onclick={(event) => handleRowClick(event, entry)}
               ondblclick={() => handleRowDoubleClick(entry)}
@@ -788,8 +804,8 @@
               role="option"
               aria-selected={selectedSet.has(entry.path)}
               tabindex="-1"
-              data-drop-dir={entry.isDir ? entry.path : undefined}
-              style="width: {rowWidth}px; grid-template-columns: {rowTemplate}; transform: translateY({rowIndex * ROW_HEIGHT}px)"
+              data-drop-dir={!isPhone && entry.isDir ? entry.path : undefined}
+              style="width: {isPhone ? "100%" : `${rowWidth}px`}; height: {ROW_HEIGHT}px; grid-template-columns: {isPhone ? "minmax(0, 1fr) 84px" : rowTemplate}; transform: translateY({rowIndex * ROW_HEIGHT}px)"
               onclick={(event) => handleRowClick(event, entry)}
               ondblclick={() => handleRowDoubleClick(entry)}
               oncontextmenu={(event) => app.openEntryContextMenu(event, paneId, tab, entry)}
@@ -1313,5 +1329,15 @@
   .error-state {
     color: var(--danger);
     gap: 12px;
+  }
+  .file-list.is-phone .entry-name {
+    font-size: 15px;
+  }
+  .file-list.is-phone .size-cell {
+    font-size: 13px;
+  }
+  .file-list.is-phone .thumb {
+    width: 36px;
+    height: 36px;
   }
 </style>

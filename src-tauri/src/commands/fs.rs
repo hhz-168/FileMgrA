@@ -65,10 +65,10 @@ pub fn perf_log(msg: String) {
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CompactListing {
-    path: String,
-    parent: Option<String>,
-    entries: Vec<(String, u8, u64, Option<u64>)>,
-    truncated: bool,
+    pub path: String,
+    pub parent: Option<String>,
+    pub entries: Vec<(String, u8, u64, Option<u64>)>,
+    pub truncated: bool,
 }
 
 impl From<DirListing> for CompactListing {
@@ -109,7 +109,7 @@ pub async fn list_dir(
         .map(CompactListing::from)
 }
 
-fn list_dir_blocking(path: String, fields: Option<ListFields>) -> AppResult<DirListing> {
+pub(crate) fn list_dir_blocking(path: String, fields: Option<ListFields>) -> AppResult<DirListing> {
     // Windows：`\\host` 無法用一般檔案 API 列舉，改以 NetShareEnum 列出共用資料夾
     #[cfg(windows)]
     if let Some(host) = unc_server_root(&path) {

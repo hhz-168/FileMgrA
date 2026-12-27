@@ -6,6 +6,7 @@ pub mod file_users;
 pub mod fs;
 pub mod launchers;
 pub mod network;
+pub mod phone_share;
 pub mod preview;
 pub mod search;
 pub mod sftp;
