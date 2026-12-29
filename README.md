@@ -6,6 +6,8 @@
   <a href="https://github.com/hhz-168/FileMgrA/releases/latest"><img alt="Desktop downloads for Windows, macOS and Linux" height="48" src="https://img.shields.io/badge/Desktop-Windows%20%7C%20macOS%20%7C%20Linux-blue?style=for-the-badge"></a>
 </p>
 
+🌐 **Website**: https://hhz-168.github.io/FileMgrA/
+
 A cross-platform file manager (Windows / macOS / Linux) built with **Tauri 2 + Rust + Svelte 5 + TypeScript**, featuring a clean, modern interface and a Q-Dir–style multi-pane workflow.
 
 ![FileMgrA](docs/mockup.png)

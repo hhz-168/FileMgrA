@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FileMgrA — 多窗格跨平台檔案總管</title>
+<meta name="description" content="FileMgrA：Windows / macOS / Linux 多窗格檔案總管，內建終端機、分享給手機、解除鎖定與工作區快照。免費開源。">
+<style>
+:root{--bg:#eef2fb;--ink:#1b2440;--muted:#5a6a8a;--accent:#2f6fed;--card:#fff;--border:#dbe4f5}
+*{box-sizing:border-box}body{margin:0;font-family:-apple-system,"Segoe UI","Microsoft JhengHei","PingFang TC",sans-serif;background:var(--bg);color:var(--ink);line-height:1.65}
+.wrap{max-width:1060px;margin:0 auto;padding:0 20px}
+header{display:flex;justify-content:space-between;align-items:center;padding:18px 0}
+.logo{font-weight:800;font-size:20px}.lang button{border:1px solid var(--border);background:#fff;border-radius:999px;padding:6px 14px;cursor:pointer;font-size:14px}
+.lang button.active{background:var(--accent);color:#fff;border-color:var(--accent)}
+.hero{text-align:center;padding:36px 0 10px}
+.hero h1{font-size:clamp(36px,6vw,58px);margin:0 0 8px}
+.hero p{color:var(--muted);font-size:clamp(16px,2.4vw,20px);max-width:760px;margin:0 auto 24px}
+.btns{display:flex;gap:12px;justify-content:center;flex-wrap:wrap;margin-bottom:10px}
+.btn{background:var(--accent);color:#fff;text-decoration:none;padding:12px 22px;border-radius:12px;font-weight:700}
+.btn.alt{background:#fff;color:var(--ink);border:1px solid var(--border)}
+.note{color:var(--muted);font-size:14px}
+.hero img,.shot img{width:100%;height:auto;border-radius:16px;box-shadow:0 18px 50px rgba(27,36,64,.18);margin:28px 0}
+h2{font-size:clamp(24px,4vw,34px);text-align:center;margin:56px 0 8px}
+.sub{text-align:center;color:var(--muted);margin:0 0 28px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(290px,1fr));gap:18px}
+.card{background:var(--card);border:1px solid var(--border);border-radius:16px;padding:24px}
+.card .ic{font-size:30px}.card h3{margin:10px 0 6px;font-size:19px}.card p{margin:0;color:var(--muted)}
+.shot{margin:0}.shot figcaption{text-align:center;color:var(--muted);margin-top:-14px}
+.shots{display:grid;grid-template-columns:repeat(auto-fit,minmax(440px,1fr));gap:8px 24px}
+@media(max-width:560px){.shots{grid-template-columns:1fr}}
+.safe{background:#fff;border:1px solid var(--border);border-radius:16px;padding:28px;max-width:820px;margin:0 auto}
+.safe li{margin:6px 0}
+footer{text-align:center;color:var(--muted);padding:56px 0 40px;font-size:14px}
+footer a{color:var(--accent)}
+</style>
+</head>
+<body>
+<div class="wrap">
+<header>
+  <div class="logo">FileMgrA</div>
+  <div class="lang"><button id="btn-zh" class="active" onclick="setLang('zh')">繁體中文</button> <button id="btn-en" onclick="setLang('en')">English</button></div>
+</header>
+
+<section class="hero">
+  <h1 data-zh="多窗格檔案總管，快又順手" data-en="A multi-pane file manager that stays out of your way">多窗格檔案總管，快又順手</h1>
+  <p data-zh="FileMgrA 是 Windows / macOS / Linux 跨平台檔案總管：多窗格多分頁、內建終端機、掃 QR Code 分享目錄給手機，還能查誰鎖住了你的檔案。免費、開源（MIT）。" data-en="FileMgrA is a cross-platform file manager for Windows, macOS and Linux: multi-pane tabs, a built-in terminal, QR-code sharing to your phone, and a who-is-locking-this-file helper. Free and open source (MIT).">FileMgrA 是 Windows / macOS / Linux 跨平台檔案總管：多窗格多分頁、內建終端機、掃 QR Code 分享目錄給手機，還能查誰鎖住了你的檔案。免費、開源（MIT）。</p>
+  <div class="btns">
+    <a class="btn" href="https://github.com/hhz-168/FileMgrA/releases/download/v0.6.0/FileMgrA_0.6.0_x64-setup.exe" data-zh="下載 Windows 版" data-en="Download for Windows">下載 Windows 版</a>
+    <a class="btn" href="https://github.com/hhz-168/FileMgrA/releases/download/v0.6.0/FileMgrA_0.6.0_universal.dmg" data-zh="下載 macOS 版" data-en="Download for macOS">下載 macOS 版</a>
+    <a class="btn" href="https://github.com/hhz-168/FileMgrA/releases/download/v0.6.0/FileMgrA_0.6.0_amd64.AppImage" data-zh="下載 Linux 版" data-en="Download for Linux">下載 Linux 版</a>
+    <a class="btn alt" href="https://github.com/hhz-168/FileMgrA" data-zh="GitHub 原始碼" data-en="GitHub source">GitHub 原始碼</a>
+  </div>
+  <div class="note" data-zh="目前版本 v0.6.0 · 另有 Windows MSI 與 Linux .deb，請見 Releases 頁面" data-en="Current version v0.6.0 · Windows MSI and Linux .deb are on the Releases page">目前版本 v0.6.0 · 另有 Windows MSI 與 Linux .deb，請見 Releases 頁面</div>
+  <img src="mockup.png" alt="FileMgrA multi-pane file manager">
+</section>
+
+<h2 data-zh="功能" data-en="Features">功能</h2>
+<p class="sub" data-zh="檔案管理該有的都有，不該慢的地方不慢" data-en="Everything a file manager should do, without the slowness">檔案管理該有的都有，不該慢的地方不慢</p>
+<div class="grid">
+  <div class="card"><div class="ic">🗂️</div><h3 data-zh="多窗格與分頁" data-en="Multi-pane &amp; tabs">多窗格與分頁</h3><p data-zh="1 到 4 窗格（含 2×2 四宮格），每窗格獨立分頁、路徑與歷史；大型目錄虛擬化捲動，幾萬個檔案也不卡。" data-en="One to four panes (including a 2×2 grid), each with its own tabs, path and history. Virtualized scrolling keeps huge folders smooth.">1 到 4 窗格（含 2×2 四宮格），每窗格獨立分頁、路徑與歷史；大型目錄虛擬化捲動，幾萬個檔案也不卡。</p></div>
+  <div class="card"><div class="ic">📱</div><h3 data-zh="分享給手機" data-en="Share to phone">分享給手機</h3><p data-zh="目錄右鍵「分享給手機」，手機掃 QR Code 就能在瀏覽器看到同一個檔案窗：瀏覽子目錄、下載檔案、上傳到目前目錄，不用裝 App、不用傳輸線。" data-en="Right-click a folder and share it: scan the QR code and your phone browser shows the same file pane — browse, download and upload, no app or cable needed.">目錄右鍵「分享給手機」，手機掃 QR Code 就能在瀏覽器看到同一個檔案窗：瀏覽子目錄、下載檔案、上傳到目前目錄，不用裝 App、不用傳輸線。</p></div>
+  <div class="card"><div class="ic">⌨️</div><h3 data-zh="內建終端機" data-en="Built-in terminal">內建終端機</h3><p data-zh="VS Code 式底部面板：PowerShell / cmd / WSL / Git Bash profiles、分割窗格、終端機內搜尋、PuTTY 式 Serial COM。把檔案拖進終端機就插入路徑，不會誤執行。" data-en="A VS Code-style bottom panel: PowerShell / cmd / WSL / Git Bash profiles, split panes, in-terminal search and PuTTY-style Serial COM. Drag files in to insert escaped paths — never auto-executed.">VS Code 式底部面板：PowerShell / cmd / WSL / Git Bash profiles、分割窗格、終端機內搜尋、PuTTY 式 Serial COM。把檔案拖進終端機就插入路徑，不會誤執行。</p></div>
+  <div class="card"><div class="ic">🔓</div><h3 data-zh="解除鎖定" data-en="Who is using this file">解除鎖定</h3><p data-zh="檔案刪不掉、改不了名？右鍵查看哪些程序正在占用，二次確認後結束它。Windows / Linux / macOS 都支援，類似 PowerToys File Locksmith。" data-en="Can't delete or rename a file? See which processes are holding it and end them with confirmation. Works on Windows, Linux and macOS, like PowerToys File Locksmith.">檔案刪不掉、改不了名？右鍵查看哪些程序正在占用，二次確認後結束它。Windows / Linux / macOS 都支援，類似 PowerToys File Locksmith。</p></div>
+  <div class="card"><div class="ic">📋</div><h3 data-zh="遠端桌面剪貼簿" data-en="Remote-desktop clipboard">遠端桌面剪貼簿</h3><p data-zh="Windows 上支援 RustDesk、AnyDesk、RDP 的虛擬檔案複製貼上，雙向都通，不必再繞道檔案傳輸視窗。" data-en="On Windows, copy/paste works both ways with RustDesk, AnyDesk and RDP virtual files — no detour through a file-transfer window.">Windows 上支援 RustDesk、AnyDesk、RDP 的虛擬檔案複製貼上，雙向都通，不必再繞道檔案傳輸視窗。</p></div>
+  <div class="card"><div class="ic">📸</div><h3 data-zh="工作區快照" data-en="Workspace snapshots">工作區快照</h3><p data-zh="把目前版面與各窗格分頁存成具名快照，一鍵還原。工作、整理照片、清理下載，各有各的桌面。" data-en="Save the current layout and pane tabs as a named snapshot and restore it in one click — one desktop per job.">把目前版面與各窗格分頁存成具名快照，一鍵還原。工作、整理照片、清理下載，各有各的桌面。</p></div>
+  <div class="card"><div class="ic">👁️</div><h3 data-zh="快速預覽與搜尋" data-en="Quick preview &amp; search">快速預覽與搜尋</h3><p data-zh="按空白鍵預覽圖片、影片、音樂、PDF 與 Office 文件；遞迴進階搜尋在背景執行，Windows NTFS 走 MFT 索引服務，找檔案快得多。" data-en="Press Space to preview images, video, audio, PDF and Office documents. Recursive search runs in the background, with an NTFS MFT index service on Windows.">按空白鍵預覽圖片、影片、音樂、PDF 與 Office 文件；遞迴進階搜尋在背景執行，Windows NTFS 走 MFT 索引服務，找檔案快得多。</p></div>
+  <div class="card"><div class="ic">🌐</div><h3 data-zh="網路位置與 SFTP" data-en="Network &amp; SFTP">網路位置與 SFTP</h3><p data-zh="SMB、WebDAV 網路位置儲存與掛載，SFTP 遠端瀏覽，和本機檔案同一個窗格操作。" data-en="Save and mount SMB / WebDAV locations and browse SFTP remotes in the same panes as local files.">SMB、WebDAV 網路位置儲存與掛載，SFTP 遠端瀏覽，和本機檔案同一個窗格操作。</p></div>
+</div>
+
+<h2 data-zh="畫面" data-en="Screenshots">畫面</h2>
+<p class="sub" data-zh="真實 app 畫面（demo 資料）" data-en="Real app screenshots (demo data)">真實 app 畫面（demo 資料）</p>
+<div class="shots">
+  <figure class="shot"><img src="filemgra-feature-1.png" alt="Multi-pane browsing" loading="lazy"><figcaption data-zh="多窗格瀏覽" data-en="Multi-pane browsing">多窗格瀏覽</figcaption></figure>
+  <figure class="shot"><img src="filemgra-feature-5.png" alt="Built-in terminal" loading="lazy"><figcaption data-zh="內建終端機" data-en="Built-in terminal">內建終端機</figcaption></figure>
+  <figure class="shot"><img src="filemgra-feature-2.png" alt="Quick preview" loading="lazy"><figcaption data-zh="快速預覽" data-en="Quick preview">快速預覽</figcaption></figure>
+  <figure class="shot"><img src="filemgra-feature-4.png" alt="Workspace snapshots" loading="lazy"><figcaption data-zh="工作區快照" data-en="Workspace snapshots">工作區快照</figcaption></figure>
+</div>
+
+<h2 data-zh="分享給手機，安全嗎？" data-en="Is phone sharing safe?">分享給手機，安全嗎？</h2>
+<p class="sub" data-zh="只分享你選的那一個目錄，關掉就停" data-en="Only the one folder you pick, and it stops when you close it">只分享你選的那一個目錄，關掉就停</p>
+<div class="safe"><ul>
+  <li data-zh="只暴露單一目錄，無法跳出分享範圍（路徑穿越與 symlink 跳出都會被擋下）" data-en="Only one folder is exposed; path traversal and symlink escapes are blocked">只暴露單一目錄，無法跳出分享範圍（路徑穿越與 symlink 跳出都會被擋下）</li>
+  <li data-zh="連結帶 128-bit 隨機 token，猜不到；錯 token 一律 404" data-en="Links carry a 128-bit random token; wrong tokens get a plain 404">連結帶 128-bit 隨機 token，猜不到；錯 token 一律 404</li>
+  <li data-zh="只在區網運作、隨機 port，關閉分享視窗即立即停止 server" data-en="LAN-only on a random port; closing the share dialog stops the server immediately">只在區網運作、隨機 port，關閉分享視窗即立即停止 server</li>
+  <li data-zh="上傳同名不覆寫，自動編號；中斷不會留下半成品檔案" data-en="Uploads never overwrite — same names are numbered; interruptions leave no half files">上傳同名不覆寫，自動編號；中斷不會留下半成品檔案</li>
+</ul></div>
+
+<h2 data-zh="系統需求" data-en="Requirements">系統需求</h2>
+<p class="sub" data-zh="Windows 10/11（x64）· macOS（Apple Silicon / Intel universal，簽章＋公證）· Linux（AppImage / .deb）" data-en="Windows 10/11 (x64) · macOS (Apple Silicon / Intel universal, signed &amp; notarized) · Linux (AppImage / .deb)">Windows 10/11（x64）· macOS（Apple Silicon / Intel universal，簽章＋公證）· Linux（AppImage / .deb）</p>
+<div class="btns">
+  <a class="btn" href="https://github.com/hhz-168/FileMgrA/releases/latest" data-zh="前往下載頁" data-en="Go to downloads">前往下載頁</a>
+  <a class="btn alt" href="https://github.com/hhz-168/FileMgrA" data-zh="GitHub 原始碼" data-en="GitHub source">GitHub 原始碼</a>
+</div>
+
+<footer>
+  <span data-zh="FileMgrA 以 MIT 授權開源 · Tauri 2 + Rust + Svelte 5" data-en="FileMgrA is open source under the MIT license · Tauri 2 + Rust + Svelte 5">FileMgrA 以 MIT 授權開源 · Tauri 2 + Rust + Svelte 5</span><br>
+  <a href="https://github.com/hhz-168/FileMgrA/releases">Releases</a> · <a href="https://github.com/hhz-168/FileMgrA/blob/main/LICENSE">MIT License</a>
+</footer>
+</div>
+<script>
+function setLang(l){
+  document.documentElement.lang = l==='zh' ? 'zh-Hant' : 'en';
+  document.title = l==='zh' ? 'FileMgrA — 多窗格跨平台檔案總管' : 'FileMgrA — Multi-pane cross-platform file manager';
+  document.querySelectorAll('[data-zh]').forEach(function(el){ el.textContent = el.dataset[l]; });
+  document.getElementById('btn-zh').classList.toggle('active', l==='zh');
+  document.getElementById('btn-en').classList.toggle('active', l==='en');
+  try{ localStorage.setItem('filemgra-lang', l); }catch(e){}
+}
+(function(){ var l='zh'; try{ l=localStorage.getItem('filemgra-lang')||((navigator.language||'').toLowerCase().indexOf('zh')===0?'zh':'en'); }catch(e){} setLang(l); })();
+</script>
+</body>
+</html>
