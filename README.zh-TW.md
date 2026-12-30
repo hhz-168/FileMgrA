@@ -1,6 +1,8 @@
-[English](README.md) | **繁體中文**
-
 # FileMgrA
+
+<img src="docs/logo.png" alt="FileMgrA logo" width="128">
+
+[English](README.md) | **繁體中文**
 
 <p>
   <a href="https://github.com/hhz-168/FileMgrA/releases/latest"><img alt="桌面版下載（Windows、macOS、Linux）" height="48" src="https://img.shields.io/badge/Desktop-Windows%20%7C%20macOS%20%7C%20Linux-blue?style=for-the-badge"></a>
