@@ -10,15 +10,15 @@
 
 以 **Tauri 2 + Rust + Svelte 5 + TypeScript** 開發的跨平台檔案總管（Windows / macOS / Linux），提供簡約美觀的現代介面與類似 Q-Dir 的多窗格工作流。
 
-![FileMgrA](docs/mockup.png)
+![FileMgrA](docs/mockup.zh-TW.png)
 
 ## 畫面截圖
 
 | | |
 |---|---|
-| ![Multi-pane browsing](docs/filemgra-feature-1.png) | ![Quick preview](docs/filemgra-feature-2.png) |
-| ![Advanced search](docs/filemgra-feature-3.png) | ![Workspace snapshots](docs/filemgra-feature-4.png) |
-| ![Built-in terminal](docs/filemgra-feature-5.png) | |
+| ![多窗格瀏覽](docs/filemgra-feature-1.zh-TW.png) | ![快速預覽](docs/filemgra-feature-2.zh-TW.png) |
+| ![進階搜尋](docs/filemgra-feature-3.zh-TW.png) | ![工作區快照](docs/filemgra-feature-4.zh-TW.png) |
+| ![內建終端機](docs/filemgra-feature-5.zh-TW.png) | |
 
 ## 功能特色
 

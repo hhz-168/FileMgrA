@@ -51,7 +51,7 @@ footer a{color:var(--accent)}
     <a class="btn alt" href="https://github.com/hhz-168/FileMgrA" data-zh="GitHub 原始碼" data-en="GitHub source">GitHub 原始碼</a>
   </div>
   <div class="note" data-zh="目前版本 v0.6.0 · 另有 Windows MSI 與 Linux .deb，請見 Releases 頁面" data-en="Current version v0.6.0 · Windows MSI and Linux .deb are on the Releases page">目前版本 v0.6.0 · 另有 Windows MSI 與 Linux .deb，請見 Releases 頁面</div>
-  <img src="mockup.png" alt="FileMgrA multi-pane file manager">
+  <img src="mockup.zh-TW.png" data-src-zh="mockup.zh-TW.png" data-src-en="mockup.png" alt="FileMgrA multi-pane file manager">
 </section>
 
 <h2 data-zh="功能" data-en="Features">功能</h2>
@@ -70,10 +70,10 @@ footer a{color:var(--accent)}
 <h2 data-zh="畫面" data-en="Screenshots">畫面</h2>
 <p class="sub" data-zh="真實 app 畫面（demo 資料）" data-en="Real app screenshots (demo data)">真實 app 畫面（demo 資料）</p>
 <div class="shots">
-  <figure class="shot"><img src="filemgra-feature-1.png" alt="Multi-pane browsing" loading="lazy"><figcaption data-zh="多窗格瀏覽" data-en="Multi-pane browsing">多窗格瀏覽</figcaption></figure>
-  <figure class="shot"><img src="filemgra-feature-5.png" alt="Built-in terminal" loading="lazy"><figcaption data-zh="內建終端機" data-en="Built-in terminal">內建終端機</figcaption></figure>
-  <figure class="shot"><img src="filemgra-feature-2.png" alt="Quick preview" loading="lazy"><figcaption data-zh="快速預覽" data-en="Quick preview">快速預覽</figcaption></figure>
-  <figure class="shot"><img src="filemgra-feature-4.png" alt="Workspace snapshots" loading="lazy"><figcaption data-zh="工作區快照" data-en="Workspace snapshots">工作區快照</figcaption></figure>
+  <figure class="shot"><img src="filemgra-feature-1.zh-TW.png" data-src-zh="filemgra-feature-1.zh-TW.png" data-src-en="filemgra-feature-1.png" alt="Multi-pane browsing" loading="lazy"><figcaption data-zh="多窗格瀏覽" data-en="Multi-pane browsing">多窗格瀏覽</figcaption></figure>
+  <figure class="shot"><img src="filemgra-feature-5.zh-TW.png" data-src-zh="filemgra-feature-5.zh-TW.png" data-src-en="filemgra-feature-5.png" alt="Built-in terminal" loading="lazy"><figcaption data-zh="內建終端機" data-en="Built-in terminal">內建終端機</figcaption></figure>
+  <figure class="shot"><img src="filemgra-feature-2.zh-TW.png" data-src-zh="filemgra-feature-2.zh-TW.png" data-src-en="filemgra-feature-2.png" alt="Quick preview" loading="lazy"><figcaption data-zh="快速預覽" data-en="Quick preview">快速預覽</figcaption></figure>
+  <figure class="shot"><img src="filemgra-feature-4.zh-TW.png" data-src-zh="filemgra-feature-4.zh-TW.png" data-src-en="filemgra-feature-4.png" alt="Workspace snapshots" loading="lazy"><figcaption data-zh="工作區快照" data-en="Workspace snapshots">工作區快照</figcaption></figure>
 </div>
 
 <h2 data-zh="分享給手機，安全嗎？" data-en="Is phone sharing safe?">分享給手機，安全嗎？</h2>
@@ -102,6 +102,7 @@ function setLang(l){
   document.documentElement.lang = l==='zh' ? 'zh-Hant' : 'en';
   document.title = l==='zh' ? 'FileMgrA — 多窗格跨平台檔案總管' : 'FileMgrA — Multi-pane cross-platform file manager';
   document.querySelectorAll('[data-zh]').forEach(function(el){ el.textContent = el.dataset[l]; });
+  document.querySelectorAll('[data-src-zh]').forEach(function(el){ el.src = l==='zh' ? el.dataset.srcZh : el.dataset.srcEn; });
   document.getElementById('btn-zh').classList.toggle('active', l==='zh');
   document.getElementById('btn-en').classList.toggle('active', l==='en');
   try{ localStorage.setItem('filemgra-lang', l); }catch(e){}
