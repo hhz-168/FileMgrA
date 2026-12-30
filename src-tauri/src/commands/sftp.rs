@@ -539,11 +539,6 @@ if [ ! -r "$dir" ] || [ ! -x "$dir" ]; then exit 13; fi
 LC_ALL=C find "$dir" -mindepth 1 -maxdepth 1 -printf '%f\0%y\0%s\0'
 "#;
 
-const SHELL_DIR_STATS_SCRIPT: &str = r#"p=__PATH__
-if [ ! -d "$p" ]; then exit 20; fi
-LC_ALL=C find "$p" -mindepth 1 -printf '%y\0%s\0' 2>/dev/null || true
-"#;
-
 struct SftpHandler;
 
 impl russh::client::Handler for SftpHandler {
@@ -1815,6 +1810,16 @@ pub async fn get_file_info(path: &str) -> AppResult<FileInfo> {
 }
 
 pub async fn dir_stats(path: &str) -> AppResult<DirStats> {
+    dir_stats_cancellable(path, &AtomicBool::new(false), &mut |_| {}).await
+}
+
+/// 可取消的遠端遞迴統計：逐目錄列舉並在目錄／項目之間檢查取消旗標，
+/// 關閉屬性窗後不再繼續掃描。取消時回傳已掃到的部分並標記 incomplete。
+pub async fn dir_stats_cancellable(
+    path: &str,
+    cancel: &AtomicBool,
+    on_progress: &mut (dyn FnMut(&DirStats) + Send),
+) -> AppResult<DirStats> {
     let parsed = parse_path(path)?;
     let conn = conn_for(&parsed.key).await?;
     let guard = conn.lock().await;
@@ -1831,33 +1836,57 @@ pub async fn dir_stats(path: &str) -> AppResult<DirStats> {
                     files: 1,
                     folders: 0,
                     size: st.size,
+                    incomplete: false,
                 });
             }
-            let script = SHELL_DIR_STATS_SCRIPT.replace("__PATH__", &sh_quote(&parsed.remote));
-            let out = guard.shell_exec(&script).await?;
-            if out.status != Some(0) {
-                return Err(shell_script_error(&out));
-            }
-            let raw = out.stdout;
-            let parts: Vec<&[u8]> = raw.split(|&b| b == 0).collect();
             let mut stats = DirStats::default();
-            for chunk in parts.chunks_exact(2) {
-                if chunk[0].is_empty() && chunk[1].is_empty() {
+            let mut stack = vec![parsed.remote.clone()];
+            let mut seen_since_progress = 0u64;
+            while let Some(dir) = stack.pop() {
+                if cancel.load(Ordering::Relaxed) {
+                    stats.incomplete = true;
+                    return Ok(stats);
+                }
+                let script = SHELL_LIST_ENTRIES_SCRIPT.replace("__PATH__", &sh_quote(&dir));
+                let out = guard.shell_exec(&script).await?;
+                if out.status != Some(0) {
+                    if dir == parsed.remote {
+                        return Err(shell_script_error(&out));
+                    }
+                    stats.incomplete = true;
                     continue;
                 }
-                let kind = chunk[0].first().copied().unwrap_or(b'?');
-                let size = std::str::from_utf8(chunk[1])
-                    .ok()
-                    .and_then(|s| s.trim().parse::<u64>().ok())
-                    .unwrap_or(0);
-                if kind == b'l' {
-                    stats.files += 1;
-                } else if kind == b'd' {
-                    stats.folders += 1;
-                } else {
-                    stats.files += 1;
-                    stats.size = stats.size.saturating_add(size);
+                let parts: Vec<&[u8]> = out.stdout.split(|&b| b == 0).collect();
+                for chunk in parts.chunks_exact(3) {
+                    if cancel.load(Ordering::Relaxed) {
+                        stats.incomplete = true;
+                        return Ok(stats);
+                    }
+                    if chunk[0].is_empty() {
+                        continue;
+                    }
+                    let name = String::from_utf8_lossy(chunk[0]).into_owned();
+                    let kind = chunk[1].first().copied().unwrap_or(b'?');
+                    let size = std::str::from_utf8(chunk[2])
+                        .ok()
+                        .and_then(|s| s.trim().parse::<u64>().ok())
+                        .unwrap_or(0);
+                    if kind == b'l' {
+                        stats.files += 1;
+                    } else if kind == b'd' {
+                        stats.folders += 1;
+                        stack.push(join_remote(&dir, &name));
+                    } else {
+                        stats.files += 1;
+                        stats.size = stats.size.saturating_add(size);
+                    }
+                    seen_since_progress += 1;
+                    if seen_since_progress >= 512 {
+                        seen_since_progress = 0;
+                        on_progress(&stats);
+                    }
                 }
+                on_progress(&stats);
             }
             return Ok(stats);
         }
@@ -1871,15 +1900,29 @@ pub async fn dir_stats(path: &str) -> AppResult<DirStats> {
                 files: 1,
                 folders: 0,
                 size: meta.size.unwrap_or(0),
+                incomplete: false,
             });
         }
         let mut stats = DirStats::default();
         let mut stack = vec![parsed.remote.clone()];
+        let mut seen_since_progress = 0u64;
         while let Some(dir) = stack.pop() {
-            let Ok(entries) = guard.sftp_ref().read_dir(&dir).await else {
-                continue;
+            if cancel.load(Ordering::Relaxed) {
+                stats.incomplete = true;
+                return Ok(stats);
+            }
+            let entries = match guard.sftp_ref().read_dir(&dir).await {
+                Ok(entries) => entries,
+                Err(_) => {
+                    stats.incomplete = true;
+                    continue;
+                }
             };
             for entry in entries {
+                if cancel.load(Ordering::Relaxed) {
+                    stats.incomplete = true;
+                    return Ok(stats);
+                }
                 let name = entry.file_name();
                 if name == "." || name == ".." {
                     continue;
@@ -1887,16 +1930,20 @@ pub async fn dir_stats(path: &str) -> AppResult<DirStats> {
                 let attrs = entry.metadata();
                 if attrs.is_symlink() {
                     stats.files += 1;
-                    continue;
-                }
-                if attrs.is_dir() {
+                } else if attrs.is_dir() {
                     stats.folders += 1;
                     stack.push(join_remote(&dir, &name));
                 } else {
                     stats.files += 1;
                     stats.size = stats.size.saturating_add(attrs.size.unwrap_or(0));
                 }
+                seen_since_progress += 1;
+                if seen_since_progress >= 512 {
+                    seen_since_progress = 0;
+                    on_progress(&stats);
+                }
             }
+            on_progress(&stats);
         }
         Ok(stats)
     }

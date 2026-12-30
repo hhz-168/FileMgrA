@@ -141,6 +141,33 @@ export type DirStats = {
   files: number;
   folders: number;
   size: number;
+  incomplete?: boolean;
+};
+
+export type PropertiesInfo = {
+  items: FileInfo[];
+  selectedFiles: number;
+  selectedFolders: number;
+  location: string | null;
+  errors: Failure[];
+};
+
+export type PropertiesStats = {
+  containedFiles: number;
+  containedFolders: number;
+  totalSize: number;
+  incomplete: boolean;
+  cancelled: boolean;
+  errors: Failure[];
+};
+
+export type PropertiesProgress = {
+  opId: string;
+  processedRoots: number;
+  totalRoots: number;
+  containedFiles: number;
+  containedFolders: number;
+  totalSize: number;
 };
 
 export type Launcher = {
@@ -460,7 +487,7 @@ export type DialogState =
       rememberPassword: boolean;
       confirmLabel?: string;
     }
-  | { type: "properties"; path: string }
+  | { type: "properties"; paths: string[] }
   | { type: "fileUsers"; paths: string[] }
   | { type: "phoneShare"; path: string }
   | { type: "permissions"; paths: string[] }

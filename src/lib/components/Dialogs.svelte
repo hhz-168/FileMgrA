@@ -55,7 +55,7 @@
   {:else if app.dialog.type === "phoneShare"}
     <PhoneShareDialog path={app.dialog.path} />
   {:else if app.dialog.type === "properties"}
-    <PropertiesDialog path={app.dialog.path} />
+    <PropertiesDialog paths={app.dialog.paths} />
   {:else if app.dialog.type === "permissions"}
     <PermissionsDialog paths={app.dialog.paths} />
   {:else if app.dialog.type === "launchers"}

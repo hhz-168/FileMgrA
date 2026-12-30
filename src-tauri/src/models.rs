@@ -63,7 +63,7 @@ pub struct DiskSpace {
     pub mount_point: String,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FileInfo {
     pub name: String,
@@ -89,6 +89,43 @@ pub struct DirStats {
     pub files: u64,
     pub folders: u64,
     pub size: u64,
+    #[serde(default)]
+    pub incomplete: bool,
+}
+
+/// 多選屬性的已知資訊（不含遞迴統計，先回傳讓 UI 立即顯示）
+#[derive(Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PropertiesInfo {
+    pub items: Vec<FileInfo>,
+    pub selected_files: u64,
+    pub selected_folders: u64,
+    pub location: Option<String>,
+    pub errors: Vec<Failure>,
+}
+
+/// 多選屬性的遞迴彙總。contained 不含選取的資料夾本身，
+/// 但含選取的檔案與所有子孫；父子同時選取時子孫不重複計。
+#[derive(Debug, Default, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PropertiesStats {
+    pub contained_files: u64,
+    pub contained_folders: u64,
+    pub total_size: u64,
+    pub incomplete: bool,
+    pub cancelled: bool,
+    pub errors: Vec<Failure>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PropertiesProgress {
+    pub op_id: String,
+    pub processed_roots: u64,
+    pub total_roots: u64,
+    pub contained_files: u64,
+    pub contained_folders: u64,
+    pub total_size: u64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -99,7 +136,7 @@ pub struct ConflictInfo {
     pub is_dir: bool,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Failure {
     pub path: String,
