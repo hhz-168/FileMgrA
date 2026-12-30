@@ -3570,7 +3570,7 @@ class AppState {
           label: t("context.properties"),
           icon: "info",
           action: () => {
-            this.dialog = { type: "properties", path: entry.path };
+            this.dialog = { type: "properties", paths: [entry.path] };
           },
         },
       ];
@@ -3730,7 +3730,7 @@ class AppState {
       label: t("context.properties"),
       icon: "info",
       action: () => {
-        this.dialog = { type: "properties", path: primary.path };
+        this.dialog = { type: "properties", paths: [...selectedPaths] };
       },
     });
     this.showContextMenu(event, items);
@@ -3841,6 +3841,11 @@ class AppState {
       },
       this.buildSortMenu(tab),
       { type: "separator" },
+      {
+        label: t("context.properties"),
+        icon: "info",
+        action: () => this.openProperties(tab.path),
+      },
       {
         label: t("context.manageLaunchers"),
         icon: "settings",
@@ -3977,9 +3982,12 @@ class AppState {
     resolver?.(policy);
   }
 
-  openProperties(path: string) {
-    if (isComputerPath(path)) return;
-    this.dialog = { type: "properties", path };
+  openProperties(paths: string | string[]) {
+    const list = (Array.isArray(paths) ? paths : [paths]).filter(
+      (path) => path && !isComputerPath(path)
+    );
+    if (list.length === 0) return;
+    this.dialog = { type: "properties", paths: list };
   }
 
   openPermissions(paths: string[]) {

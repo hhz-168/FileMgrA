@@ -67,6 +67,8 @@ import type {
   NetworkLocationInput,
   OpResult,
   PreviewData,
+  PropertiesInfo,
+  PropertiesStats,
   SearchOptions,
   SystemDirs,
   TerminateFileUserResult,
@@ -99,6 +101,14 @@ export const api = {
   diskSpace: (path: string) => invoke<DiskSpace>("disk_space", { path }),
   getFileInfo: (path: string) => invoke<FileInfo>("get_file_info", { path }),
   dirStats: (path: string) => invoke<DirStats>("dir_stats", { path }),
+  propertiesInfo: (opId: string, paths: string[]) =>
+    invoke<PropertiesInfo>("properties_info", { opId, paths }),
+  beginPropertiesStats: (opId: string) =>
+    invoke<void>("begin_properties_stats", { opId }),
+  endPropertiesStats: (opId: string) =>
+    invoke<void>("end_properties_stats", { opId }),
+  propertiesStats: (opId: string, paths: string[]) =>
+    invoke<PropertiesStats>("properties_stats", { opId, paths }),
 
   listDir: async (
     path: string,

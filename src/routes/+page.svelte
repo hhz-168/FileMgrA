@@ -143,9 +143,9 @@
           return;
         case "i": {
           const target = app.getActionTargets();
-          if (target && target.entries.length === 1) {
+          if (target && target.entries.length > 0) {
             event.preventDefault();
-            app.openProperties(target.entries[0].path);
+            app.openProperties(target.entries.map((entry) => entry.path));
           } else if (tab) {
             event.preventDefault();
             app.openProperties(tab.path);
