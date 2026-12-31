@@ -23,7 +23,12 @@ test("blank open-with hidden for virtual remote directories", () => {
     "webdav://host/dav",
     "computer://",
     "  SFTP://user@host/x",
+    "sftp:/user@host/x",
+    "smb:/server/share",
+    "webdav:\\\\host\\dav",
+    "computer:/",
     "",
+    "   ",
   ]) {
     assert.equal(blankOpenWithTarget(path), null, path);
   }
