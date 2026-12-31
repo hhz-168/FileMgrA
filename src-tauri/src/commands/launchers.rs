@@ -591,12 +591,28 @@ fn open_with_launcher_impl(app: AppHandle, launcher_id: String, paths: Vec<Strin
     spawn_program(&custom.program, &args, Path::new(&paths[0]).parent())
 }
 
+/// smb://、webdav://、computer:// 等虛擬遠端 scheme（sftp:// 由專屬流程處理）。
+fn is_virtual_remote_scheme(path: &str) -> bool {
+    let lower = path.trim_start().to_ascii_lowercase();
+    ["smb://", "webdav://", "computer://"]
+        .iter()
+        .any(|scheme| lower.starts_with(scheme))
+}
+
 #[tauri::command]
 pub async fn open_with_launcher(
     app: AppHandle,
     launcher_id: String,
     paths: Vec<String>,
 ) -> AppResult<()> {
+    // 虛擬遠端 scheme 不可當本機路徑送給啟動器（可能誤開同名本機路徑）；
+    // SFTP 檔案另有 materialize 流程，SFTP 目錄在下方明確拒絕。
+    if paths.iter().any(|p| is_virtual_remote_scheme(p)) {
+        return Err(AppError::new(
+            "NOT_SUPPORTED",
+            "無法以外部程式開啟遠端目錄",
+        ));
+    }
     if paths.iter().any(|p| crate::commands::sftp::is_sftp_path(p)) {
         if paths
             .iter()
@@ -716,4 +732,21 @@ pub fn reveal_in_file_manager(app: AppHandle, path: String) -> AppResult<()> {
     app.opener()
         .reveal_item_in_dir(path)
         .map_err(|err| AppError::new("OPEN_FAILED", err.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_virtual_remote_scheme;
+
+    #[test]
+    fn virtual_remote_schemes_rejected_local_paths_kept() {
+        assert!(is_virtual_remote_scheme("smb://server/share"));
+        assert!(is_virtual_remote_scheme("webdav://host/dav"));
+        assert!(is_virtual_remote_scheme("computer://"));
+        assert!(is_virtual_remote_scheme("  SMB://server/share"));
+        assert!(!is_virtual_remote_scheme(r"C:\Users\demo"));
+        assert!(!is_virtual_remote_scheme(r"\\server\share\dir"));
+        assert!(!is_virtual_remote_scheme("/home/demo"));
+        assert!(!is_virtual_remote_scheme("sftp://user@host/x"));
+    }
 }

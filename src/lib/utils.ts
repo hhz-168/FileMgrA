@@ -266,3 +266,27 @@ export function isPackageEntry(
   if (!ext) return false;
   return PACKAGE_EXTS.has(ext);
 }
+
+/// 虛擬遠端路徑（SFTP／SMB URL／WebDAV／電腦檢視）：本機啟動器無法開啟，
+/// 不可把 scheme 字串當本機路徑送出（可能誤開同名本機路徑）。
+/// UNC（\\server\share）是真實路徑，不在此列；Unix 的 // 也是本機路徑。
+export function isVirtualRemotePath(path: string): boolean {
+  return /^(?:sftp|smb|webdav|computer):\/\//i.test(path.trim());
+}
+
+/// 空白處右鍵「開啟方式」的對象：目前目錄。
+/// 虛擬遠端目錄回傳 null（選單隱藏此項）；其餘回傳目錄型 target，
+/// 供與資料夾右鍵共用同一套子選單產生邏輯。
+export function blankOpenWithTarget(path: string): DirEntryInfo | null {
+  if (!path || isVirtualRemotePath(path)) return null;
+  return {
+    name: basename(path) || path,
+    path,
+    isDir: true,
+    isSymlink: false,
+    isHidden: false,
+    size: 0,
+    modified: null,
+    extension: null,
+  };
+}
