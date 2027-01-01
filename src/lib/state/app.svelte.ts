@@ -61,6 +61,7 @@ import type {
 import {
   COMPUTER_PATH,
   basename,
+  blankOpenWithTarget,
   dirname,
   isComputerPath,
   isNetworkPath,
@@ -3803,6 +3804,20 @@ class AppState {
         icon: "terminal",
         action: () => void this.openInTerminal(tab.path),
       },
+      // 開啟方式：對象是目前目錄，子選單與資料夾右鍵一致；
+      // 虛擬遠端目錄（SFTP／SMB URL／WebDAV）隱藏，不誤開本機同名路徑
+      ...((): MenuItem[] => {
+        const target = blankOpenWithTarget(tab.path);
+        if (!target) return [];
+        return [
+          {
+            type: "submenu",
+            label: t("context.openWith"),
+            icon: "external",
+            items: this.buildOpenWithItems([target], true),
+          },
+        ];
+      })(),
       {
         label: t("context.revealInFileManager"),
         icon: "folder-open",

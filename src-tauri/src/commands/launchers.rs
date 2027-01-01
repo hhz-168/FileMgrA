@@ -476,6 +476,12 @@ fn spawn_program(program: &str, args: &[String], cwd: Option<&Path>) -> AppResul
 
 /// 外部終端機視窗（僅供「開啟方式」內建 terminal launcher 使用）
 pub fn open_in_terminal(dir: String) -> AppResult<()> {
+    if is_virtual_remote_scheme(&dir) {
+        return Err(AppError::new(
+            "NOT_SUPPORTED",
+            "無法在遠端位置開啟終端機",
+        ));
+    }
     if crate::commands::sftp::is_sftp_path(&dir) {
         return Err(AppError::new(
             "NOT_SUPPORTED",
@@ -516,8 +522,11 @@ pub fn open_in_terminal(dir: String) -> AppResult<()> {
         {
             return Ok(());
         }
+        // 不把路徑拼進 cmd 命令列（目錄名含 & 會被 cmd 當命令分隔符執行）；
+        // 以 current_dir 指定起始目錄，start 開出的 cmd 繼承之。
         Command::new("cmd")
-            .args(["/C", "start", "", "cmd", "/K", "cd", "/d", &target_str])
+            .args(["/C", "start", "", "cmd", "/K"])
+            .current_dir(&target)
             .spawn()
             .map_err(|err| AppError::new("LAUNCH_FAILED", err.to_string()))?;
         Ok(())
@@ -591,12 +600,43 @@ fn open_with_launcher_impl(app: AppHandle, launcher_id: String, paths: Vec<Strin
     spawn_program(&custom.program, &args, Path::new(&paths[0]).parent())
 }
 
+/// smb://、webdav://、computer:// 等虛擬遠端 scheme（sftp:// 由專屬流程處理）。
+/// 單斜線／反斜線變體（smb:/server）也拒絕，避免偽裝成本機相對路徑；
+/// sftp 的非標準變體（sftp:/host）同樣拒絕，標準 sftp:// 不在此列。
+fn is_virtual_remote_scheme(path: &str) -> bool {
+    let lower = path.trim_start().to_ascii_lowercase();
+    for scheme in ["smb", "webdav", "computer"] {
+        if lower.starts_with(&format!("{scheme}:/")) || lower.starts_with(&format!("{scheme}:\\"))
+        {
+            return true;
+        }
+    }
+    (lower.starts_with("sftp:/") && !lower.starts_with("sftp://"))
+        || lower.starts_with("sftp:\\")
+}
+
+/// 回傳第一個不存在的本機路徑（斷裂 symlink 以 symlink_metadata 視為存在）。
+fn first_missing_path<'a>(paths: &'a [String]) -> Option<&'a str> {
+    paths
+        .iter()
+        .find(|p| std::fs::symlink_metadata(p.as_str()).is_err())
+        .map(|p| p.as_str())
+}
+
 #[tauri::command]
 pub async fn open_with_launcher(
     app: AppHandle,
     launcher_id: String,
     paths: Vec<String>,
 ) -> AppResult<()> {
+    // 虛擬遠端 scheme 不可當本機路徑送給啟動器（可能誤開同名本機路徑）；
+    // SFTP 檔案另有 materialize 流程，SFTP 目錄在下方明確拒絕。
+    if paths.iter().any(|p| is_virtual_remote_scheme(p)) {
+        return Err(AppError::new(
+            "NOT_SUPPORTED",
+            "無法以外部程式開啟遠端目錄",
+        ));
+    }
     if paths.iter().any(|p| crate::commands::sftp::is_sftp_path(p)) {
         if paths
             .iter()
@@ -623,6 +663,13 @@ pub async fn open_with_launcher(
             }
         }
         return open_with_launcher_impl(app, launcher_id, local_paths);
+    }
+    // 已刪除／不存在的路徑明確報錯，不讓啟動器 spawn 成功冒充開啟成功
+    if let Some(missing) = first_missing_path(&paths) {
+        return Err(AppError::new(
+            "NOT_FOUND",
+            format!("路徑不存在：{missing}"),
+        ));
     }
     open_with_launcher_impl(app, launcher_id, paths)
 }
@@ -716,4 +763,44 @@ pub fn reveal_in_file_manager(app: AppHandle, path: String) -> AppResult<()> {
     app.opener()
         .reveal_item_in_dir(path)
         .map_err(|err| AppError::new("OPEN_FAILED", err.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{first_missing_path, is_virtual_remote_scheme};
+
+    #[test]
+    fn virtual_remote_schemes_rejected_local_paths_kept() {
+        assert!(is_virtual_remote_scheme("smb://server/share"));
+        assert!(is_virtual_remote_scheme("webdav://host/dav"));
+        assert!(is_virtual_remote_scheme("computer://"));
+        assert!(is_virtual_remote_scheme("  SMB://server/share"));
+        assert!(!is_virtual_remote_scheme(r"C:\Users\demo"));
+        assert!(!is_virtual_remote_scheme(r"\\server\share\dir"));
+        assert!(!is_virtual_remote_scheme("/home/demo"));
+        assert!(!is_virtual_remote_scheme("sftp://user@host/x"));
+        // 單斜線／反斜線偽裝變體
+        assert!(is_virtual_remote_scheme("smb:/server/share"));
+        assert!(is_virtual_remote_scheme(r"webdav:\\host\dav"));
+        assert!(is_virtual_remote_scheme("computer:/"));
+        assert!(is_virtual_remote_scheme("sftp:/user@host/x"));
+        assert!(is_virtual_remote_scheme(r"sftp:\user@host\x"));
+        // 本機路徑含 scheme 字樣不誤擋
+        assert!(!is_virtual_remote_scheme("/home/demo/smb://x"));
+        assert!(!is_virtual_remote_scheme(r"C:\demo\sftp:\x"));
+    }
+
+    #[test]
+    fn missing_local_path_detected() {
+        let dir = std::env::temp_dir();
+        let existing = vec![dir.to_string_lossy().into_owned()];
+        assert_eq!(first_missing_path(&existing), None);
+        let missing = vec![
+            dir.to_string_lossy().into_owned(),
+            dir.join("filemgra-no-such-entry-xyz")
+                .to_string_lossy()
+                .into_owned(),
+        ];
+        assert!(first_missing_path(&missing).is_some());
+    }
 }
